@@ -1,24 +1,22 @@
-import { shiftDate, rankCandidates, scheduleFor, FIRST_SIGNAL, HOLDING_COUNT } from './logic.js';
+import { shiftDate, rankCandidates, scheduleFor, stepDays, FIRST_BAR, TARGET_WEIGHT } from './logic.js';
 
 const poolUrl='https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/file/autofile/cons/000922cons.xls';
-const quoteUrls=['https://proxy.finance.qq.com/ifzqgtimg/appstock/app/fqkline/get','https://web.ifzq.gtimg.cn/appstock/app/fqkline/get'];
+const quoteUrl='https://qt.gtimg.cn/q=';
 const financeUrl='https://datacenter.eastmoney.com/securities/api/data/get';
 const dividendUrl='https://datacenter-web.eastmoney.com/api/data/v1/get';
-const CACHE='dividend-five-day-v1';
+const CACHE='dividend-wednesday-v1';
 let startingSignal=null;
 const POOL_CACHE='dividend-index-pool-v1';
 
-const iso = (day) => day.toISOString().slice(0,10);
 const compactDate = (text) => /^\d{8}/.test(text??'') ? text.slice(0,4)+'-'+text.slice(4,6)+'-'+text.slice(6,8) : null;
 const numeric = (v) => v === '' || v == null || v === '-' || !Number.isFinite(Number(v)) ? null : Number(v);
 const makeUrl = (base, params) => base+'?'+new URLSearchParams(params);
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve,ms));
-const stepDays = (day,n) => iso(new Date(Date.parse(day+'T00:00:00Z')+n*86400000));
 function currentCutoff(now) {
   const sh=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',hourCycle:'h23'});
   const parts=Object.fromEntries(sh.formatToParts(now).map(({type,value})=>[type,value]));
   const today=[parts.year,parts.month,parts.day].join('-');
-  return Number(parts.hour)>=17?today:stepDays(today,-1);
+  return {today,cutoff:Number(parts.hour)>=17?today:stepDays(today,-1)};
 }
 async function request(url, format='json', source='数据源') {
   let problem;
@@ -26,6 +24,7 @@ async function request(url, format='json', source='数据源') {
     try {
       const response=await fetch(url,{signal:AbortSignal.timeout(8000),credentials:'omit'});
       if (!response.ok) throw new Error(String(response.status));
+      if (format==='gbk') return new TextDecoder('gbk').decode(await response.arrayBuffer());
       return await response[format]();
     } catch(error) {
       problem=error;
@@ -51,20 +50,79 @@ function readXls(data) {
   }
   return {date,stocks};
 }
-async function quote(symbol,cutoff,adjusted=true,days=75,start=stepDays(cutoff,-days),limit=60) {
-  const param=[symbol,'day',start,cutoff,limit,adjusted?'qfq':''].join(',');
-  let lastError;
-  for (const url of quoteUrls) {
-    try {
-      const data=await request(makeUrl(url,{param}),'json','腾讯行情');
-      const block=data?.data?.[symbol];
-      if (!block) throw new Error('腾讯行情响应缺少证券记录');
-      const bars=(adjusted?block?.qfqday??block?.day:block?.day)?.filter((row)=>row[0]<=cutoff);
-      return {bars:bars??[],tick:block?.qt?.[symbol]??[]};
-    } catch (error) {lastError=error;}
+function dailyBars(symbol,through) {
+  return new Promise((resolve,reject)=>{
+    const frame=document.createElement('iframe');
+    frame.hidden=true;
+    frame.title='行情数据';
+    frame.setAttribute('sandbox','allow-scripts');
+    frame.src='./quote-bridge.html?symbol='+encodeURIComponent(symbol);
+    const finish=(rows)=>{
+      clearTimeout(timeout);
+      removeEventListener('message',onMessage);
+      frame.remove();
+      if (!Array.isArray(rows) || !rows.length || rows.length>70 || !rows.every((r)=>r && /^\d{4}-\d{2}-\d{2}$/.test(r.day))) {
+        reject(new Error(symbol+' 日线暂时不可用'));
+        return;
+      }
+      resolve(rows.filter((r)=>r.day<=through && Number(r.close)>0 && Number(r.volume)>0).sort((a,b)=>a.day.localeCompare(b.day)));
+    };
+    const onMessage=(event)=>{
+      if (event.source===frame.contentWindow && event.origin==='null' && event.data?.symbol===symbol) finish(event.data.rows);
+    };
+    const timeout=setTimeout(()=>finish(null),8000);
+    addEventListener('message',onMessage);
+    document.body.append(frame);
+  });
+}
+async function getQuotes(pool) {
+  const responses=await limited(batches(pool,25),4,async (group)=>{
+    return request(quoteUrl+group.map((r)=>r.market+r.code).join(','),'gbk','腾讯快照');
+  });
+  if (responses.some((r)=>r.error)) throw new Error('股票名称和交易状态暂不可用');
+  const quotes=new Map();
+  for (const response of responses) {
+    for (const match of response.matchAll(/v_(?:sh|sz|bj)(\d{6})="([^"]*)"/g)) {
+      quotes.set(match[1],match[2].split('~'));
+    }
   }
-  throw lastError;
-
+  return quotes;
+}
+async function getShares(pool,date) {
+  const yearStart=shiftDate(date,-12);
+  const responses=await limited(batches(pool,15),4,async (group)=>{
+    const body=await request(makeUrl(financeUrl,{
+      type:'RPT_F10_EH_EQUITY',sty:'SECURITY_CODE,END_DATE,TOTAL_SHARES',
+      filter:`(SECUCODE in (${quotedCodes(group,(r)=>r.code+'.'+r.market.toUpperCase())}))(END_DATE>='${yearStart}')(END_DATE<='${date}')`,
+      p:1,ps:220,sr:-1,st:'END_DATE',source:'HSF10',client:'PC',
+    }),'json','东方财富股本');
+    if (!Array.isArray(body.result?.data) || body.result.pages>1) throw new Error('股本数据未完整返回');
+    return body.result.data;
+  });
+  if (responses.some((r)=>r.error)) return new Map();
+  const result=new Map();
+  for (const r of responses.flat()) {
+    if (!result.has(r.SECURITY_CODE)) result.set(r.SECURITY_CODE,numeric(r.TOTAL_SHARES));
+  }
+  return result;
+}
+function changes20(bars,events) {
+  const distributions=new Map();
+  for (const event of events?.values()??[]) {
+    const list=distributions.get(event.ex)??[];
+    list.push(event);
+    distributions.set(event.ex,list);
+  }
+  const adjusted=[];
+  for (const [i,bar] of bars.entries()) {
+    const close=Number(bar.close);
+    if (i===0) {adjusted.push(close);continue;}
+    const prev=Number(bars[i-1].close);
+    let reference=prev;
+    for (const event of distributions.get(bar.day)??[]) reference=(reference-event.amount)/(1+event.bonus);
+    adjusted.push(adjusted[i-1]*close/(reference>0?reference:prev));
+  }
+  return bars.map((bar,i)=>i>=20?adjusted[i]/adjusted[i-20]-1:null);
 }
 async function limited(items,count,work,onTick) {
   const out=new Array(items.length);
@@ -79,17 +137,11 @@ async function limited(items,count,work,onTick) {
   await Promise.all(Array.from({length:Math.min(count,items.length)},run));
   return out;
 }
-async function getMarketDates(through) {
-  if (through<FIRST_SIGNAL) throw new Error('本轮计划从 '+FIRST_SIGNAL+' 收盘开始');
-  const requests=[];
-  for (let start=FIRST_SIGNAL;start<=through;start=stepDays(start,340)) {
-    requests.push([start,[stepDays(start,339),through].sort()[0]]);
-  }
-  const results=await limited(requests,4,([begin,end])=>quote('sh000001',end,false,0,begin,260));
-  if (results.some((x)=>x.error || !x.bars.length)) throw new Error('交易日历未完整返回');
-  const days=results.flatMap((q)=>q.bars.map((r)=>r[0]));
-  const schedule=scheduleFor(days);
-  if (!schedule || schedule.asOf<stepDays(through,-12)) throw new Error('无法确认最近的交易日及轮动相位');
+async function getMarketDates(cutoff,today) {
+  const bars=await dailyBars('sh000001',cutoff);
+  const start=[FIRST_BAR,stepDays(cutoff,-25)].sort().at(-1);
+  const schedule=scheduleFor(bars.map((r)=>r.day).filter((day)=>day>=start),cutoff,today);
+  if (!schedule || schedule.asOf<stepDays(cutoff,-12)) throw new Error('无法确认最近的交易日及调仓日');
   return schedule;
 }
 function poolCache(readonlyPool) {
@@ -107,13 +159,13 @@ function batches(items,size=16) {
 }
 function quotedCodes(rows,toCode=(row)=>row.code) {return rows.map((row)=>'"'+toCode(row)+'"').join(',');}
 async function getDividends(pool,date) {
-  const yearStart=shiftDate(date,-12);
+  const yearStart=(Number(date.slice(0,4))-2)+'-01-01';
   const groups=batches(pool,20);
   const responses=await limited(groups,4,async (group) => {
     const params={
       reportName:'RPT_SHAREBONUS_DET',
-      columns:'SECURITY_CODE,PRETAX_BONUS_RMB,BONUS_IT_RATIO,BONUS_RATIO,IT_RATIO,EX_DIVIDEND_DATE,ASSIGN_PROGRESS',
-      filter:`(SECURITY_CODE in (${quotedCodes(group)}))(EX_DIVIDEND_DATE>='${yearStart}')(EX_DIVIDEND_DATE<='${date}')`,
+      columns:'SECURITY_CODE,REPORT_DATE,PRETAX_BONUS_RMB,BONUS_IT_RATIO,BONUS_RATIO,IT_RATIO,EX_DIVIDEND_DATE,ASSIGN_PROGRESS',
+      filter:`(SECURITY_CODE in (${quotedCodes(group)}))(REPORT_DATE>='${yearStart}')(EX_DIVIDEND_DATE<='${date}')`,
       pageSize:150,
     };
     const body=await request(makeUrl(dividendUrl,params),'json','东方财富分红');
@@ -125,11 +177,12 @@ async function getDividends(pool,date) {
   const result=new Map();
   for (const row of responses.flat()) {
     const ex=row.EX_DIVIDEND_DATE?.slice(0,10);
-    if (row.ASSIGN_PROGRESS!=='实施分配' || !(ex>yearStart && ex<=date)) continue;
+    if (row.ASSIGN_PROGRESS!=='实施分配' || !row.REPORT_DATE || !(ex>=yearStart && ex<=date)) continue;
+    const year=row.REPORT_DATE.slice(0,4);
     const entries=result.get(row.SECURITY_CODE)??new Map();
     const amount=Number(row.PRETAX_BONUS_RMB??0)/10;
     const bonus=Number(row.BONUS_IT_RATIO??(Number(row.BONUS_RATIO??0)+Number(row.IT_RATIO??0)))/10;
-    entries.set([ex,amount,bonus].join(','),{ex,amount,bonus});
+    entries.set([ex,year,amount,bonus].join(','),{ex,year,amount,bonus});
     result.set(row.SECURITY_CODE,entries);
   }
   return result;
@@ -171,53 +224,49 @@ function reportedFinancials(fin) {
   const actual=[newYtd,newBefore].every(Number.isFinite)?newYtd-newBefore:null;
   return {base,earnings,growth:base>0 && actual!=null?actual/base-1:null};
 }
-function getYield(events,close) {
+function getYield(events,close,year) {
   let amount=0,split=1;
   for (const e of [...(events?.values()??[])].sort((a,b)=>b.ex.localeCompare(a.ex))) {
-    amount+=e.amount/split;
+    if (e.year===year) amount+=e.amount/split;
     split*=1+e.bonus;
   }
   return 100*amount/close;
 }
-async function getTradeMetrics(member,date,events) {
-  if (member.code.startsWith('688') || member.code.startsWith('689')) return {...member,reason:'科创板',passed:false};
-  const symbol=member.market+member.code;
-  const {bars,tick}=await quote(symbol,date);
-  const last=bars.at(-1);
-  if (last?.[0]!==date) {
-    if (last || tick[40]==='S') return {...member,reason:'信号日无成交',passed:false};
-    throw new Error(member.code+' 无法核验交易状态');
-  }
+async function getTradeMetrics(member,date,quotes,events,shares) {
+  const tick=quotes.get(member.code)??[];
   const name=tick[1]??member.name;
+  if (member.code.startsWith('688') || member.code.startsWith('689')) return {...member,reason:'科创板',passed:false};
   if (/ST/i.test(name)) return {...member,name,reason:'ST',passed:false};
-  const volume=Number(last[5])*100;
-  const isMatching=compactDate(tick[30])===date;
-  const raw=isMatching?numeric(tick[3]):numeric((await quote(symbol,date,false,20)).bars.at(-1)?.[2]);
-  const price=raw??(isMatching?numeric(last[2]):null);
-  if (!price || !Number.isFinite(volume)) throw new Error(member.code+' 缺少收盘价或成交量');
-  const shares=numeric(tick[73]), cap=isMatching?numeric(tick[45])??(shares?shares*price/1e8:null):shares?shares*price/1e8:null;
-  const change=bars.length>=21?Number(last[2])/Number(bars.at(-21)[2])-1:null;
-  const divYield=getYield(events,price);
+  const bars=await dailyBars(member.market+member.code,date);
+  const last=bars.at(-1);
+  if (last?.day!==date) return {...member,name,reason:'信号日无成交',passed:false};
+  const volume=bars.length>=5?bars.slice(-5).reduce((sum,row)=>sum+Number(row.volume),0)/5:null;
+  const price=Number(last.close);
+  const latestShares=numeric(tick[73]);
+  const shareCount=shares.get(member.code)??latestShares;
+  const cap=shareCount?shareCount*price/1e8:null;
+  const change=changes20(bars,events).at(-1);
   const reasons=[];
-  if (volume<=3_000_000) reasons.push('成交量');
-  if (divYield<=4.9) reasons.push('股息率');
+  if (volume!=null && volume<=3_000_000) reasons.push('近5日均量');
   if (change!=null && !(change>-.17 && change<.20)) reasons.push('20 日涨跌');
-  const ready=change!=null && cap>0 && volume>0 && divYield>0;
-  if (!ready && reasons.length===0) reasons.push('指标不全');
-  return {...member,name,price,volume,cap,change,yield:divYield,reasons,ready,reason:reasons.join(' · '),passed:false};
+  const ready=change!=null && cap>0 && volume>0;
+  if (!ready) reasons.push('行情指标不全');
+  return {...member,name,price,volume,cap,change,reasons,ready,reason:reasons.join(' · '),passed:false};
 }
-function addFinance(stock,finance) {
+function addFinance(stock,finance,events) {
   if (!stock.ready) return stock;
   const {base,earnings,growth}=reportedFinancials(finance);
-  if (growth==null || !(earnings>0)) {
-    const why=base!=null&&base<=0?'扣非同比基数':earnings!=null&&earnings<=0?'滚动利润非正':'财报指标不全';
-    return {...stock,reason:[...stock.reasons,why].join(' · '),passed:false};
-  }
-  const pe=stock.cap*1e8/earnings;
+  const fiscalYear=[...(finance?.keys()??[])].filter((day)=>day.endsWith('-12-31')).sort().at(-1)?.slice(0,4);
+  const divYield=fiscalYear ? getYield(events,stock.price,fiscalYear) : null;
+  const pe=earnings ? stock.cap*1e8/earnings : null;
   const reasons=[...stock.reasons];
-  if (pe>=21) reasons.push('市盈率');
-  if (growth<=.10) reasons.push('单季扣非同比');
-  return {...stock,pe,growth,reason:reasons.join(' · '),candidate:true,failedCount:reasons.length,passed:reasons.length===0};
+  if (growth==null) reasons.push(base!=null&&base<=0?'扣非同比基数':'扣非同比数据缺失');
+  else if (growth<=.10) reasons.push('单季扣非同比');
+  if (pe==null) reasons.push('市盈率数据缺失');
+  else if (!(pe>0 && pe<21)) reasons.push('市盈率');
+  if (divYield==null) reasons.push('财年股息率数据缺失');
+  else if (divYield<=4.9) reasons.push('股息率');
+  return {...stock,pe,growth,yield:divYield,fiscalYear,reason:reasons.join(' · '),passed:reasons.length===0};
 }
 function readCache() {
   try {
@@ -228,31 +277,50 @@ function readCache() {
 function storeCache(data) {
   try {localStorage.setItem(CACHE,JSON.stringify(data));} catch { /* a browser can disallow storage */ }
 }
+async function withRisk(signal,schedule) {
+  if (schedule.provisional) return {...signal,schedule,exits:[]};
+  const {winners}=rankCandidates(signal.stocks,'fit');
+  try {
+    const dividends=await getDividends(winners,schedule.asOf);
+    const results=await limited(winners,5,async (stock)=>{
+      const symbol=(stock.market??(stock.code.startsWith('6')?'sh':stock.code.startsWith('9')?'bj':'sz'))+stock.code;
+      const bars=await dailyBars(symbol,schedule.asOf);
+      const changes=changes20(bars,dividends.get(stock.code));
+      for (let i=20;i<bars.length;i++) {
+        if (bars[i].day<schedule.tradeDate) continue;
+        const change=changes[i];
+        if (change>.20 || change<-.17) return {code:stock.code,date:bars[i].day,change,reason:change>.20?'止盈':'止损'};
+      }
+      return null;
+    });
+    return {...signal,schedule,exits:results.filter((x)=>x && !x.error),riskIncomplete:results.some((x)=>x?.error)};
+  } catch {
+    return {...signal,schedule,exits:[],riskIncomplete:true};
+  }
+}
 export async function latestSignal(progress=()=>{},force=false,now=new Date()) {
-  const limit=currentCutoff(now);
-  const schedule=await getMarketDates(limit);
+  const {cutoff,today}=currentCutoff(now);
+  const schedule=await getMarketDates(cutoff,today);
   const date=schedule.signalDate;
   const cached=readCache()??startingSignal;
-  if (cached?.date===date && (schedule.since>0 || !force)) return {...cached,schedule};
+  if (cached?.date===date && cached.tradeDate===schedule.tradeDate && !force) return withRisk(cached,schedule);
   const latest=await request(poolUrl,'arrayBuffer','中证指数成分').then(readXls);
   const archived=poolCache(latest).filter((p)=>p.date<=date && p.date>=stepDays(date,-12)).sort((a,b)=>b.date.localeCompare(a.date))[0];
   const pool=archived??latest;
   if (pool.date<stepDays(date,-12) || pool.date>stepDays(date,12)) throw new Error('成分文件日期与信号日相隔过长');
-  progress('核对 '+date+' 信号日的成分股与现金分红…');
-  const dividends=await getDividends(pool.stocks,date);
-  const market=await limited(pool.stocks,7,(r)=>getTradeMetrics(r,date,dividends.get(r.code)),(n)=>{
+  progress('核对 '+date+' 信号日的成分股与年度现金分红…');
+  const [dividends,quotes,finances,shares]=await Promise.all([
+    getDividends(pool.stocks,date),getQuotes(pool.stocks),getFinances(pool.stocks,date),getShares(pool.stocks,date),
+  ]);
+  const market=await limited(pool.stocks,10,(r)=>getTradeMetrics(r,date,quotes,dividends.get(r.code),shares),(n)=>{
     if (n%10===0 || n===pool.stocks.length) progress('检查信号日收盘行情 '+n+' / '+pool.stocks.length);
   });
   const errors=market.flatMap((r,i)=>r.error?[pool.stocks[i].code+' '+r.error.message]:[]);
   if (errors.length) throw new Error(errors.length+' 只股票行情无法核验（'+errors[0]+'）');
-  progress('核对财报并计算 5 只目标股…');
-  const finances=await getFinances(market.filter((r)=>r.ready),date);
-  const stocks=market.map((r)=>addFinance(r,finances.get(r.code)));
-  const {winners}=rankCandidates(stocks,'fit');
-  if (winners.length!==HOLDING_COUNT) throw new Error('可核验的合格与递补股票不足 5 只');
-  const result={date,poolDate:pool.date,poolProxy:pool.date!==date,stocks,updated:now.getTime(),schedule};
+  const stocks=market.map((r)=>addFinance(r,finances.get(r.code),dividends.get(r.code)));
+  const result={date,tradeDate:schedule.tradeDate,poolDate:pool.date,poolProxy:pool.date!==date,stocks,updated:now.getTime()};
   storeCache(result);
-  return result;
+  return withRisk(result,schedule);
 }
 export function wireLive(handle) {
   const strip=document.querySelector('#live-status');
@@ -263,15 +331,16 @@ export function wireLive(handle) {
     if (running) return;
     running=true;
     button.disabled=true;
-    status.textContent='正在检查五交易日轮动日历…';
+    status.textContent='正在检查周三调仓日历…';
     strip.dataset.state='working';
     try {
       const signal=await latestSignal((s)=>{status.textContent=s;},force);
       const {winners}=rankCandidates(signal.stocks,'fit');
       handle(signal);
       strip.dataset.state='ready';
-      const reserve=winners.filter((r)=>!r.passed).length;
-      status.textContent=signal.date+' 收盘信号 · 5 只目标股'+(reserve?'（含 '+reserve+' 只递补）':'')+' · 截至 '+signal.schedule.asOf+'，距下次信号还有 '+signal.schedule.remaining+' 个交易日'+(signal.poolProxy?' · 成分采用 '+signal.poolDate+' 披露文件代理':'');
+      const count=winners.length-signal.exits.length;
+      const cash=Math.round(100*(1-count*TARGET_WEIGHT));
+      status.textContent=signal.tradeDate+' 周三调仓'+(signal.schedule.provisional?'（待开市确认）':'')+' · '+signal.date+' 收盘信号 · '+count+' 只目标股 · 目标留现 '+cash+'%'+(signal.exits.length?' · '+signal.exits.length+' 只触发退出':'')+(signal.riskIncomplete?' · 部分退出监测暂不可用':'')+(signal.poolProxy?' · 成分代理 '+signal.poolDate:'');
     } catch (error) {
       const cache=readCache()??startingSignal;
       if (cache) handle({...cache,cached:true});
@@ -284,7 +353,7 @@ export function wireLive(handle) {
   };
   button.addEventListener('click',()=>refresh(true));
   fetch('./initial-signal.json').then((response)=>response.ok?response.json():null).then((seed)=>{
-    if (seed?.date===FIRST_SIGNAL && seed?.stocks?.length===100 && rankCandidates(seed.stocks,'fit').winners.length===HOLDING_COUNT) startingSignal=seed;
+    if (seed?.tradeDate && seed?.stocks?.length===100) startingSignal=seed;
   }).catch(()=>{}).finally(()=>refresh());
 }
 

@@ -2,24 +2,32 @@ export const formatNum = (value,digits=2) => Number.isFinite(value) ? Number(val
 export const formatPct = (value,plus=false) => Number.isFinite(value) ? (plus&&value>0?'+':'')+formatNum(value*100)+'%' : '—';
 
 export const HOLDING_COUNT = 5;
-export const ROTATION_DAYS = 5;
-export const FIRST_SIGNAL = '2026-12-03';
+export const TARGET_WEIGHT = 1/HOLDING_COUNT;
+export const FIRST_BAR = '2026-11-24';
 
-export function scheduleFor(days, anchor=FIRST_SIGNAL) {
-  const dates=[...new Set(days)].filter((date)=>date>=anchor).sort();
-  if (dates[0]!==anchor) return null;
-  const elapsed=dates.length-1;
-  const since=elapsed%ROTATION_DAYS;
-  return {signalDate:dates[elapsed-since],asOf:dates[elapsed],since,remaining:ROTATION_DAYS-since};
+export function stepDays(day,n) {
+  return new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
+}
+const weekday=(date)=>new Date(date+'T00:00:00Z').getUTCDay();
+
+export function scheduleFor(days, cutoff, today) {
+  const dates=[...new Set(days)].filter((d)=>d<=cutoff).sort();
+  const asOf=dates.at(-1);
+  if (!asOf) return null;
+  if (weekday(stepDays(cutoff,1))===3 && today>=cutoff && today<=stepDays(cutoff,1) && asOf>=stepDays(cutoff,-5)) {
+    return {tradeDate:stepDays(cutoff,1),signalDate:asOf,asOf,provisional:true};
+  }
+  const index=dates.findLastIndex((date)=>weekday(date)===3);
+  if (index<1) return null;
+  return {tradeDate:dates[index],signalDate:dates[index-1],asOf,provisional:false};
 }
 
 export function rankCandidates(rows,model) {
   const raw = (r) => model === 'yield' ? r.yield : Number.isFinite(r.raw) ? r.raw : [r.yield,r.pe,r.cap].every(Number.isFinite) ? r.yield-.005*r.pe-.0001*r.cap : null;
   const ranked = rows.map((item) => ({...item,ranking:raw(item),score:null})).sort((a,b) => {
-    const shortfall=(a.failedCount??(a.passed?0:Infinity))-(b.failedCount??(b.passed?0:Infinity));
-    return shortfall || (b.ranking??-Infinity)-(a.ranking??-Infinity) || a.code.localeCompare(b.code);
+    return Number(Boolean(b.passed))-Number(Boolean(a.passed)) || (b.ranking??-Infinity)-(a.ranking??-Infinity) || a.code.localeCompare(b.code);
   });
-  const winners=ranked.filter((r)=>(r.passed||r.candidate) && Number.isFinite(r.ranking)).slice(0,HOLDING_COUNT);
+  const winners=ranked.filter((r)=>r.passed && Number.isFinite(r.ranking)).slice(0,HOLDING_COUNT);
   for (const [index,stock] of winners.entries()) stock.score=100*(winners.length-index)/winners.length;
   return {winners,ranked};
 }

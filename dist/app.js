@@ -1,4 +1,4 @@
-import { formatPct, formatNum, rankCandidates, taxFor, shiftDate, parseHoldings, HOLDING_COUNT } from './logic.js';
+import { formatPct, formatNum, rankCandidates, taxFor, shiftDate, parseHoldings, TARGET_WEIGHT } from './logic.js';
 
 const q = (selector) => document.querySelector(selector);
 const all = (selector) => [...document.querySelectorAll(selector)];
@@ -60,23 +60,31 @@ route();
 
 function sourceRows(key) {
   if (key === 'live') return live?.stocks ?? [];
-  if (key === snapshotKey) return db.snapshot;
+  if (key === snapshotKey) return db.snapshotReplay.stocks;
   return historicalDetails.get(key.slice(0,4))?.[key] ?? db.history[key] ?? [];
 }
 function leadRows(key, model = 'fit') {
   return rankCandidates(sourceRows(key),model);
 }
+function activeTargets(key) {
+  const {winners}=leadRows(key);
+  const exited=new Set(key==='live'?(live.exits??[]).map((row)=>row.code):[]);
+  return winners.filter((stock)=>!exited.has(stock.code));
+}
+function weightsText(count) {
+  return count+' 只 · 每只目标 '+Math.round(100*TARGET_WEIGHT)+'% · 目标现金 '+Math.round(100*(1-count*TARGET_WEIGHT))+'%';
+}
 function fills(select, wantLive = false) {
   const prev = select.value;
   select.replaceChildren(
-    ...(wantLive && live ? [new Option(live.date + ' 本轮信号','live')] : []),
-    new Option(snapshotKey + ' 截图快照', snapshotKey),
-    ...Object.keys(db.history).sort().reverse().map((date) => new Option(date + ' 五日信号',date))
+    ...(wantLive && live ? [new Option(live.tradeDate + ' 本轮周三','live')] : []),
+    new Option(snapshotKey + ' 截图复核', snapshotKey),
+    ...Object.keys(db.history).sort().reverse().map((date) => new Option(date + ' 周三调仓',date))
   );
   if (prev && [...select.options].some((option) => option.value === prev)) select.value = prev;
 }
 function renderOverview() {
-  const main=db.stats['5日轮动（计股息税）'];
+  const main=db.stats['周三轮动（计股息税）'];
   q('#main-return').textContent=formatPct(main[1],true);
   q('#main-cagr').textContent=formatPct(main[2]);
   q('#main-drawdown').textContent=formatPct(main[3]);
@@ -93,8 +101,11 @@ function renderShortlist() {
   tbody.replaceChildren();
   const key=live?'live':db.finalSignal;
   q('#shortlist-title').textContent=live ? live.cached?'上次缓存信号':'本轮目标股' : '最近回测信号';
-  q('#shortlist-date').textContent=(live?.date??key)+' 收盘 · '+HOLDING_COUNT+' 只目标股 · 每只 20%';
-  for (const a of leadRows(key).winners) {
+  const targets=activeTargets(key);
+  const tradeDate=live?.tradeDate??key;
+  q('#shortlist-date').textContent=tradeDate+' 调仓 · '+weightsText(targets.length);
+  if (!targets.length) cells(tbody,['本轮目标为空仓']);
+  for (const a of targets) {
     cells(tbody,[stockName(a),badge(a.score),formatNum(a.price),a.yield==null?'—':formatNum(a.yield)+'%',formatNum(a.pe),move(a.growth),move(a.change)]);
   }
 }
@@ -116,7 +127,7 @@ async function renderScreen() {
       body.replaceChildren();
       const row=el('tr');
       const td=el('td','候选详情暂时不可用，可切换到入选名单。','no-rows');
-      td.colSpan=9;
+      td.colSpan=10;
       row.append(td);body.append(row);
       q('#screen-count').textContent='加载失败';
       return;
@@ -136,20 +147,25 @@ async function renderScreen() {
   body.replaceChildren();
   if (!rows.length) {
     const td = el('td','没有符合条件的股票','no-rows');
-    td.colSpan = 9;
+    td.colSpan = 10;
     const row = el('tr');
     row.append(td);
     body.append(row);
   }
   for (const a of rows) {
-    const status = winnerCodes.has(a.code) ? (a.passed?'严格入选':'递补 · '+a.reason) : a.passed ? '过筛，排名靠后' : [a.reason,a.missing ? '缺少指标' : ''].filter(Boolean).join(' · ') || '未通过';
-    cells(body,[stockName(a),badge(a.score),formatNum(a.price),a.yield == null ? '—' : formatNum(a.yield)+'%',formatNum(a.pe),move(a.growth),move(a.change),a.cap == null ? '—' : formatNum(a.cap)+' 亿',status]);
+    const exit=key==='live'?live.exits?.find((row)=>row.code===a.code):null;
+    const status = exit ? exit.date+' '+exit.reason : winnerCodes.has(a.code) ? '入选 · 20%' : a.passed ? '过筛，排名靠后' : [a.reason,a.missing ? '缺少指标' : ''].filter(Boolean).join(' · ') || '未通过';
+    cells(body,[stockName(a),badge(a.score),formatNum(a.price),a.yield == null ? '—' : formatNum(a.yield)+'%',formatNum(a.pe),move(a.growth),move(a.change),a.cap == null ? '—' : formatNum(a.cap)+' 亿',formatNum(a.volume,0),status]);
   }
   for (const btn of all('[data-sort]')) {
     if (btn.dataset.sort === sortKey) btn.parentElement.setAttribute('aria-sort',sortDirection > 0 ? 'ascending' : 'descending');
     else btn.parentElement.removeAttribute('aria-sort');
   }
-  q('#screen-source').textContent = key === 'live' ? (live.cached ? '上次缓存，更新未通过 · ' : '五日轮动收盘信号 · ')+live.date : key === snapshotKey ? '截图仅提供这 5 只入选股票。完整候选请切换到历史信号。' : '历史股池代理 · '+db.poolSizes[key]+' 只 · '+winners.length+' 只目标股';
+  q('#screen-source').textContent = key === 'live'
+    ? (live.cached?'缓存 · ':'')+live.tradeDate+' 调仓 · '+live.date+' 收盘信号'
+    : key === snapshotKey
+      ? '用当日公开数据重算。与截图核对 5 只股票及 100、80、60、40、20 分。'
+      : db.signalDates[key]+' 收盘信号 · 历史股池代理 '+db.poolSizes[key]+' 只 · '+winners.length+' 只目标股';
   q('#screen-count').textContent = '显示 '+rows.length+' 只';
 }
 for (const control of ['#screen-date','#screen-model']) q(control).addEventListener('change',renderScreen);
@@ -178,25 +194,68 @@ function renderTrade(event) {
   if (!db) return;
   const key = q('#trade-date').value;
   const history = q('#holdings').value;
-  try {localStorage.setItem('dividend-holdings',history);} catch { /* local storage may be disabled */ }
-  const {winners} = leadRows(key);
-  const directory = [...sourceRows(key), db.snapshot, ...Object.values(db.history)].flat();
-  const held = parseHoldings(history,directory);
-  const heldCodes = new Set(held.map((r) => r.code).filter(Boolean));
-  const targetCodes = new Set(winners.map((r) => r.code));
-  const swapIn = winners.filter((r) => !heldCodes.has(r.code));
-  const kept = winners.filter((r) => heldCodes.has(r.code));
-  const swapOut = held.filter((r) => r.code && !targetCodes.has(r.code));
-  const unresolved = held.filter((r) => !r.code);
-  const output = q('#trade-results');
-  output.replaceChildren(proposal('拟调入',swapIn,'in'),proposal('留仓',kept,'keep'),proposal('拟调出',swapOut,'out'));
+  const equity = q('#portfolio-value').valueAsNumber;
+  try {
+    localStorage.setItem('dividend-holdings',history);
+    localStorage.setItem('dividend-portfolio-value',q('#portfolio-value').value);
+  } catch { /* local storage may be disabled */ }
+  const winners=activeTargets(key);
+  const directory=[...sourceRows(key),...db.snapshot,...Object.values(db.history).flat()];
+  const values=new Map();
+  const namesOnly=history.split(/[\n,，、;；]+/u).map((line)=>{
+    const entry=line.trim().match(/^(.+?)\s+(\d+(?:\.\d{1,2})?)$/u);
+    if (!entry) return line;
+    const match=parseHoldings(entry[1],directory)[0];
+    if (match?.code) values.set(match.code,Number(entry[2]));
+    return entry[1];
+  }).join('、');
+  const held=parseHoldings(namesOnly,directory);
+  const heldCodes=new Set(held.map((r)=>r.code).filter(Boolean));
+  const targetCodes=new Set(winners.map((r)=>r.code));
+  const swapIn=winners.filter((r)=>!heldCodes.has(r.code));
+  const kept=winners.filter((r)=>heldCodes.has(r.code));
+  const swapOut=held.filter((r)=>r.code && !targetCodes.has(r.code));
+  const unresolved=held.filter((r)=>!r.code);
+  const output=q('#trade-results');
+  const note=q('#trade-note');
+  output.replaceChildren(proposal('拟调入',swapIn,'in'),proposal('保留并核对仓位',kept,'keep'),proposal('拟清仓',swapOut,'out'));
   if (unresolved.length) output.append(proposal('未识别，请核对代码',unresolved,'out'));
-  output.hidden = false;
-  q('#trade-note').textContent = (key === 'live' ? live.date+(live.cached?' 缓存':'') : key) + ' 信号 · '+winners.length+' 只目标股 · 每只 20%';
+  output.hidden=false;
+  const tradeDate=key==='live'?live.tradeDate+(live.cached?' 缓存':''):key===snapshotKey?key+' 截图复核':key+' 周三调仓';
+  note.textContent=tradeDate+' · '+weightsText(winners.length);
+  const box=el('div',null,'table-wrap allocation');
+  const table=el('table');
+  const head=table.createTHead();
+  const header=head.insertRow();
+  for (const label of ['股票','目标权重','目标市值','调仓差额']) {
+    const th=el('th',label);
+    th.scope='col';
+    header.append(th);
+  }
+  const body=table.createTBody();
+  const value=Number.isFinite(equity) && equity>0;
+  for (const stock of [...winners,...swapOut]) {
+    const target=targetCodes.has(stock.code)?TARGET_WEIGHT:0;
+    const amount=value?Math.round(equity*target*100)/100:null;
+    const current=heldCodes.has(stock.code)?values.get(stock.code):0;
+    const delta=amount==null || current==null?null:Math.round((amount-current)*100)/100;
+    const direction=delta==null?'—':delta===0?'已平衡':(delta>0?'买入 ¥':'卖出 ¥')+formatNum(Math.abs(delta));
+    cells(body,[stockName(stock),Math.round(target*100)+'%',amount!=null?'¥'+formatNum(amount):'—',direction]);
+  }
+  if (body.rows.length) {
+    box.append(table);
+    output.append(box);
+    if (!value || held.some((stock)=>stock.code && !values.has(stock.code))) {
+      output.append(el('p','填写账户总资产和持仓市值，可计算增减金额。','muted'));
+    }
+  }
 }
 q('#rebalance-form').addEventListener('submit',renderTrade);
 q('#trade-date').addEventListener('change',() => {if (!q('#trade-results').hidden) renderTrade();});
-try {q('#holdings').value = localStorage.getItem('dividend-holdings') ?? '';} catch { /* local storage may be disabled */ }
+try {
+  q('#holdings').value=localStorage.getItem('dividend-holdings')??'';
+  q('#portfolio-value').value=localStorage.getItem('dividend-portfolio-value')??'';
+} catch { /* local storage may be disabled */ }
 
 function renderTax(event) {
   event?.preventDefault();
@@ -208,7 +267,7 @@ q('#tax-form').addEventListener('submit',renderTax);
 renderTax();
 
 const chart = q('#chart');
-const graph = {0:{name:'五日轮动',color:'#238058'},2:{name:'一年轮动（同样5只）',color:'#cc8550'},3:{name:'中证红利全收益',color:'#778a9b'}};
+const graph = {0:{name:'周三轮动',color:'#238058'},2:{name:'一年轮动（同一筛选）',color:'#cc8550'},3:{name:'中证红利全收益',color:'#778a9b'}};
 const active = new Set([0,2,3]);
 let plotted = null, hover = null;
 function drawChart() {
@@ -307,11 +366,14 @@ for (const btn of all('[data-series]')) btn.addEventListener('click',()=>{
 });
 
 function applyLive(payload) {
+  const hadLive=Boolean(live);
   live=payload;
   fills(q('#screen-date'),true);
   fills(q('#trade-date'),true);
-  q('#screen-date').value='live';
-  q('#trade-date').value='live';
+  if (!hadLive) {
+    q('#screen-date').value='live';
+    q('#trade-date').value='live';
+  }
   renderScreen();
   renderShortlist();
   if (q('#holdings').value.trim() || !q('#trade-results').hidden) renderTrade();
