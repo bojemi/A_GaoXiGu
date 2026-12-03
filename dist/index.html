@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A 股高股息研究台。查看候选名单、比较调仓变化，复核 2016–2026 年策略回测。">
+  <meta name="theme-color" content="#172f28">
+  <meta name="robots" content="noindex">
+  <title>红利研究台 · A 股高股息轮动</title>
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./vendor/xlsx.full.min.js"></script>
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">跳到内容</a>
+<div class="app-shell">
+  <aside class="sidebar">
+    <a class="brand" href="#overview"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><span>红利研究台<small>A 股策略研究</small></span></a>
+    <nav aria-label="主导航">
+      <a href="#overview" data-route="overview" aria-current="page"><i class="nav-icon grid" aria-hidden="true"></i>研究概览</a>
+      <a href="#screen" data-route="screen"><i class="nav-icon list" aria-hidden="true"></i>选股名单</a>
+      <a href="#rebalance" data-route="rebalance"><i class="nav-icon exchange" aria-hidden="true"></i>调仓工具</a>
+      <a href="#method" data-route="method"><i class="nav-icon book" aria-hidden="true"></i>策略说明</a>
+    </nav>
+    <div class="sidebar-note"><span class="dot"></span><div>历史研究数据<small>2016–2026 回测</small></div></div>
+  </aside>
+  <div class="app-body">
+    <header class="topbar">
+      <span>A 股高股息 / <strong id="crumb">研究概览</strong></span>
+      <a class="button outline download" href="./backtest.xlsx" download="A股高股息轮动_2016至2026策略回测.xlsx"><span class="download-icon" aria-hidden="true"></span>下载回测</a>
+    </header>
+    <main id="main">
+      <p id="load-error" class="error" hidden></p>
+      <div id="live-status" class="live-status" data-state="working"><div><strong>收盘信号</strong><p role="status">正在加载行情工具…</p></div><button class="button outline" type="button">重新取数</button></div>
+      <section id="overview" data-page>
+        <header class="page-heading">
+          <div><h1>高股息轮动</h1><p>候选筛选、年度调仓与十年收益验证</p></div>
+          <span class="period">2016.12.02 – 2026.12.02</span>
+        </header>
+
+        <div class="stats" id="stats" aria-label="十年回测指标">
+          <article><span>累计收益</span><strong class="positive">+264.06%</strong><small>中证红利全收益 +102.14%</small></article>
+          <article><span>年化收益</span><strong>13.79%</strong><small>十年复合增速</small></article>
+          <article><span>最大回撤</span><strong class="negative">−17.39%</strong><small>日度净值计算</small></article>
+          <article><span>期末市值</span><strong>364.06<em>万</em></strong><small>起始资金 100 万元</small></article>
+        </div>
+
+        <div class="overview-grid">
+          <article class="panel performance">
+            <div class="panel-head">
+              <div><h2>累计净值</h2><p id="chart-period">区间起点 = 1.00</p></div>
+              <div class="segments" role="group" aria-label="查看净值区间">
+                <button type="button" data-range="3" aria-pressed="false">3 年</button>
+                <button type="button" data-range="5" aria-pressed="false">5 年</button>
+                <button type="button" data-range="10" aria-pressed="true">全程</button>
+              </div>
+            </div>
+            <div class="chart-box">
+              <canvas id="chart" tabindex="0" role="img" aria-label="策略与指数累计净值走势，左右方向键查看数据"></canvas>
+              <div id="chart-tooltip" class="tooltip" hidden></div>
+            </div>
+            <div class="legend" id="legend" aria-label="显示净值曲线">
+              <button type="button" data-series="0" aria-pressed="true"><i class="swatch main"></i>年度轮动</button>
+              <button type="button" data-series="4" aria-pressed="true"><i class="swatch dividend"></i>中证红利全收益</button>
+              <button type="button" data-series="5" aria-pressed="true"><i class="swatch wide"></i>沪深300全收益</button>
+            </div>
+          </article>
+          <aside class="panel strategy-card">
+            <div class="card-top"><span class="card-label">主策略</span><span class="cadence">每年一次</span></div>
+            <h2>高股息<span>年度轮动</span></h2>
+            <dl>
+              <div><dt>选股股池</dt><dd>历史中证红利代理</dd></div>
+              <div><dt>股息率门槛</dt><dd>超过 4.9%</dd></div>
+              <div><dt>目标仓位</dt><dd>最多 10 只 · 每只 10%</dd></div>
+              <div><dt>卖出条件</dt><dd>持股超过自然周年</dd></div>
+            </dl>
+            <a href="#method">查看策略规则</a>
+          </aside>
+        </div>
+
+        <article class="panel">
+          <div class="panel-head shortlist-head"><div><h2>截图入选名单</h2><p>2026.12.03 行情快照 · 5 只</p></div><a class="button outline" href="#screen">打开选股名单</a></div>
+          <div class="table-wrap"><table class="stock-table"><thead><tr><th scope="col">股票</th><th scope="col">评分</th><th scope="col">收盘价</th><th scope="col">股息率</th><th scope="col">市盈率 TTM</th><th scope="col">单季扣非同比</th><th scope="col">20 日涨跌</th></tr></thead><tbody id="shortlist"></tbody></table></div>
+        </article>
+
+        <article class="panel period-results">
+          <div class="panel-head"><div><h2>十轮收益</h2><p>按每轮开始日与结束日的收盘净值计算</p></div></div>
+          <div class="table-wrap"><table><thead><tr><th scope="col">统计区间</th><th scope="col">入选数</th><th scope="col">年度轮动</th><th scope="col">仅股息率排序</th><th scope="col">允许周年前卖出</th><th scope="col">中证红利全收益</th></tr></thead><tbody id="year-results"></tbody></table></div>
+        </article>
+      </section>
+
+      <section id="screen" data-page hidden>
+        <header class="page-heading"><div><h1>选股名单</h1><p>切换信号日，查看候选指标与拟合排名</p></div></header>
+        <article class="panel">
+          <div class="panel-head filters">
+            <label>信号日<select id="screen-date"></select></label>
+            <label>打分方式<select id="screen-model"><option value="fit">截图拟合</option><option value="yield">按股息率</option></select></label>
+            <label>搜索<input type="search" id="stock-search" placeholder="股票名称或代码"></label>
+            <div class="segments" role="group" aria-label="显示候选范围">
+              <button type="button" data-scope="selected" aria-pressed="true">入选</button>
+              <button type="button" data-scope="all" aria-pressed="false">全部候选</button>
+            </div>
+          </div>
+          <div class="table-meta"><p id="screen-source"></p><span id="screen-count" aria-live="polite"></span></div>
+          <div class="table-wrap"><table class="stock-table sortable">
+            <thead><tr>
+              <th scope="col"><button data-sort="code">股票</button></th>
+              <th scope="col"><button data-sort="score">评分</button></th>
+              <th scope="col"><button data-sort="price">收盘价</button></th>
+              <th scope="col"><button data-sort="yield">股息率</button></th>
+              <th scope="col"><button data-sort="pe">市盈率 TTM</button></th>
+              <th scope="col"><button data-sort="growth">单季扣非同比</button></th>
+              <th scope="col"><button data-sort="change">20 日涨跌</button></th>
+              <th scope="col"><button data-sort="cap">总市值</button></th>
+              <th scope="col">状态</th>
+            </tr></thead>
+            <tbody id="screen-rows"></tbody>
+          </table></div>
+        </article>
+      </section>
+
+      <section id="rebalance" data-page hidden>
+        <header class="page-heading"><div><h1>调仓工具</h1><p>输入现有持仓，按最新可核验收盘信号生成拟调入、留仓和拟调出名单</p></div></header>
+        <div class="tool-grid">
+          <article class="panel tool">
+            <h2>持仓对照</h2>
+            <form id="rebalance-form">
+              <label>信号日<select id="trade-date"></select></label>
+              <label>股票名称或代码<textarea id="holdings" rows="3" placeholder="例如 601928、长江传媒"></textarea></label>
+              <small class="muted">可用逗号、顿号或换行分隔。持仓输入保存在当前浏览器。</small>
+              <button class="button primary" type="submit">计算调仓</button>
+            </form>
+          </article>
+          <article class="panel tool results">
+            <h2>调仓对照结果</h2>
+            <p id="trade-note" aria-live="polite">输入持仓后，结果将显示在这里。</p>
+            <div id="trade-results" hidden></div>
+          </article>
+        </div>
+
+        <article class="panel tool tax-panel">
+          <div><h2>股息税试算</h2><p class="muted">按个人投资者持有普通沪深 A 股的期限档位估算。</p></div>
+          <form id="tax-form">
+            <label>买入日<input required type="date" id="tax-buy" value="2025-12-03"></label>
+            <label>卖出日<input required type="date" id="tax-sell" value="2026-12-02"></label>
+            <label>税前股息（元）<input required type="number" id="tax-cash" min="0" step="0.01" value="1000"></label>
+            <button class="button outline" type="submit">计算税额</button>
+          </form>
+          <p id="tax-result" class="tax-result" aria-live="polite"></p>
+        </article>
+      </section>
+
+      <section id="method" data-page hidden>
+        <header class="page-heading"><div><h1>策略说明</h1><p>筛选规则、调仓安排与数据口径</p></div></header>
+        <div class="method-grid">
+          <article class="panel tool">
+            <h2>筛选规则</h2>
+            <dl class="method-list">
+              <div><dt>股票池</dt><dd>历史中证红利成分代理，排除 ST、科创板和信号日无有效行情的股票</dd></div>
+              <div><dt>现金股息率</dt><dd>近 12 个月已除息现金分红高于 4.9%</dd></div>
+              <div><dt>估值</dt><dd>市盈率 TTM 大于 0，低于 21</dd></div>
+              <div><dt>盈利增长</dt><dd>单季扣非同比高于 10%，上年同期扣非为正</dd></div>
+              <div><dt>成交与涨跌</dt><dd>成交量高于 300 万股，20 日涨跌在 −17% 至 +20% 之间</dd></div>
+            </dl>
+          </article>
+          <article class="panel tool">
+            <h2>拟合打分</h2>
+            <p class="formula">股息率百分数 − 0.005 × PE(TTM) − 0.00010 × 总市值（亿元）</p>
+            <p>按原始分降序排列，再换算显示分。三组候选系数均能复现截图上的排序，原站使用的公式仍未确认。</p>
+            <p>切换到按股息率排序，可查看相同候选名单的排名变化。</p>
+          </article>
+          <article class="panel tool">
+            <h2>调仓与税费</h2>
+            <p>每年 12 月 2 日或此前最近一个交易日收盘生成名单，最多持有 10 只，每只目标 10%，其余留现金。</p>
+            <p>主方案等每个持仓批次超过自然周年再卖出，遇停牌或封板延后。股息税档位为 20%、10%、0%，分别对应不超过一个月、超过一个月至一年、超过一年。</p>
+            <a href="https://szs.mof.gov.cn/zhengcefabu/201509/t20150907_1452683.htm" rel="noopener">财政部股息税规定</a>
+          </article>
+          <article class="panel tool">
+            <h2>数据和回测边界</h2>
+            <p>打开网页时读取中证指数的成分文件、腾讯的收盘行情及东方财富的分红和财报。收盘信号用于换仓研究，分别显示行情日期和成分日期。源站缺失时，保留历史数据并提示。</p><p>十年回测用披露持仓作历史股池代理，2016–2018 年分别覆盖 90、90 和 88 只。</p>
+            <p>十年结果含模拟交易税费，期末市值按收盘价估值。五天轮动仍待在同区间按同一口径复算。</p>
+            <a href="./backtest.xlsx" download="A股高股息轮动_2016至2026策略回测.xlsx">下载成交、分红和每日净值</a>
+          </article>
+        </div>
+      </section>
+      <footer>红利研究台<span>历史快照与策略模拟</span></footer>
+    </main>
+  </div>
+</div>
+</body>
+</html>
