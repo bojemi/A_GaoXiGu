@@ -8,16 +8,17 @@ export const FIRST_BAR = '2026-11-24';
 export function stepDays(day,n) {
   return new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
 }
+const REBALANCE_WEEKDAY = 4;
 const weekday=(date)=>new Date(date+'T00:00:00Z').getUTCDay();
 
 export function scheduleFor(days, cutoff, today) {
   const dates=[...new Set(days)].filter((d)=>d<=cutoff).sort();
   const asOf=dates.at(-1);
   if (!asOf) return null;
-  if (weekday(stepDays(cutoff,1))===3 && today>=cutoff && today<=stepDays(cutoff,1) && asOf>=stepDays(cutoff,-5)) {
+  if (weekday(stepDays(cutoff,1))===REBALANCE_WEEKDAY && today>=cutoff && today<=stepDays(cutoff,1) && asOf>=stepDays(cutoff,-5)) {
     return {tradeDate:stepDays(cutoff,1),signalDate:asOf,asOf,provisional:true};
   }
-  const index=dates.findLastIndex((date)=>weekday(date)===3);
+  const index=dates.findLastIndex((date)=>weekday(date)===REBALANCE_WEEKDAY);
   if (index<1) return null;
   return {tradeDate:dates[index],signalDate:dates[index-1],asOf,provisional:false};
 }

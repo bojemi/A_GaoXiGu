@@ -4,7 +4,7 @@ const poolUrl='https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/
 const quoteUrl='https://qt.gtimg.cn/q=';
 const financeUrl='https://datacenter.eastmoney.com/securities/api/data/get';
 const dividendUrl='https://datacenter-web.eastmoney.com/api/data/v1/get';
-const CACHE='dividend-wednesday-v1';
+const CACHE='dividend-thursday-v1';
 let startingSignal=null;
 const POOL_CACHE='dividend-index-pool-v1';
 
@@ -331,7 +331,7 @@ export function wireLive(handle) {
     if (running) return;
     running=true;
     button.disabled=true;
-    status.textContent='正在检查周三调仓日历…';
+    status.textContent='正在检查周四调仓日历…';
     strip.dataset.state='working';
     try {
       const signal=await latestSignal((s)=>{status.textContent=s;},force);
@@ -340,7 +340,7 @@ export function wireLive(handle) {
       strip.dataset.state='ready';
       const count=winners.length-signal.exits.length;
       const cash=Math.round(100*(1-count*TARGET_WEIGHT));
-      status.textContent=signal.tradeDate+' 周三调仓'+(signal.schedule.provisional?'（待开市确认）':'')+' · '+signal.date+' 收盘信号 · '+count+' 只目标股 · 目标留现 '+cash+'%'+(signal.exits.length?' · '+signal.exits.length+' 只触发退出':'')+(signal.riskIncomplete?' · 部分退出监测暂不可用':'')+(signal.poolProxy?' · 成分代理 '+signal.poolDate:'');
+      status.textContent=signal.tradeDate+' 周四调仓'+(signal.schedule.provisional?'（待开市确认）':'')+' · '+signal.date+' 收盘信号 · '+count+' 只目标股 · 目标留现 '+cash+'%'+(signal.exits.length?' · '+signal.exits.length+' 只触发退出':'')+(signal.riskIncomplete?' · 部分退出监测暂不可用':'')+(signal.poolProxy?' · 成分代理 '+signal.poolDate:'');
     } catch (error) {
       const cache=readCache()??startingSignal;
       if (cache) handle({...cache,cached:true});

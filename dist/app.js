@@ -77,14 +77,14 @@ function weightsText(count) {
 function fills(select, wantLive = false) {
   const prev = select.value;
   select.replaceChildren(
-    ...(wantLive && live ? [new Option(live.tradeDate + ' 本轮周三','live')] : []),
+    ...(wantLive && live ? [new Option(live.tradeDate + ' 本轮周四','live')] : []),
     new Option(snapshotKey + ' 截图复核', snapshotKey),
-    ...Object.keys(db.history).sort().reverse().map((date) => new Option(date + ' 周三调仓',date))
+    ...Object.keys(db.history).sort().reverse().map((date) => new Option(date + ' 周四调仓',date))
   );
   if (prev && [...select.options].some((option) => option.value === prev)) select.value = prev;
 }
 function renderOverview() {
-  const main=db.stats['周三轮动（计股息税）'];
+  const main=db.stats['周四轮动（计股息税）'];
   q('#main-return').textContent=formatPct(main[1],true);
   q('#main-cagr').textContent=formatPct(main[2]);
   q('#main-drawdown').textContent=formatPct(main[3]);
@@ -221,7 +221,7 @@ function renderTrade(event) {
   output.replaceChildren(proposal('拟调入',swapIn,'in'),proposal('保留并核对仓位',kept,'keep'),proposal('拟清仓',swapOut,'out'));
   if (unresolved.length) output.append(proposal('未识别，请核对代码',unresolved,'out'));
   output.hidden=false;
-  const tradeDate=key==='live'?live.tradeDate+(live.cached?' 缓存':''):key===snapshotKey?key+' 截图复核':key+' 周三调仓';
+  const tradeDate=key==='live'?live.tradeDate+(live.cached?' 缓存':''):key===snapshotKey?key+' 截图复核':key+' 周四调仓';
   note.textContent=tradeDate+' · '+weightsText(winners.length);
   const box=el('div',null,'table-wrap allocation');
   const table=el('table');
@@ -267,7 +267,7 @@ q('#tax-form').addEventListener('submit',renderTax);
 renderTax();
 
 const chart = q('#chart');
-const graph = {0:{name:'周三轮动',color:'#238058'},2:{name:'一年轮动（同一筛选）',color:'#cc8550'},3:{name:'中证红利全收益',color:'#778a9b'}};
+const graph = {0:{name:'周四轮动',color:'#238058'},2:{name:'一年轮动（同一筛选）',color:'#cc8550'},3:{name:'中证红利全收益',color:'#778a9b'}};
 const active = new Set([0,2,3]);
 let plotted = null, hover = null;
 function drawChart() {
