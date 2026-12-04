@@ -1,0 +1,2 @@
+4ebeda7aae4cdb0c4e9195236e8445b5bfc11ab11a15897ea29fc649086762dc  backtest-inputs-2026-12-04.zip
+a1f661e86b9ac1dcfb599266d95af6d9dc3d4fbcb08ba9e546f5fa35d23e7539  market-audit-2026-12-04.zip
