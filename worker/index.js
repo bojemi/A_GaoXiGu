@@ -28,7 +28,7 @@ function validUpload(value,now) {
   if (codes.size!==100 || !Array.isArray(signal.exits) || signal.exits.length>5
       || !signal.exits.every((r)=>r && codes.has(r.code) && dateKey(r.date) && r.date>=signal.tradeDate
         && r.date<=clock.asOf && Number.isFinite(r.change) && ['止盈','止损'].includes(r.reason))) return false;
-  if (!inputs || inputs.schema!==1 || !Array.isArray(inputs.stocks) || inputs.stocks.length!==100
+  if (!inputs || ![1,2].includes(inputs.schema) || !Array.isArray(inputs.stocks) || inputs.stocks.length!==100
       || !Array.isArray(inputs.marketDays) || inputs.marketDays.length<2 || inputs.marketDays.length>70
       || inputs.marketDays.at(-1)!==clock.asOf || !inputs.marketDays.includes(signal.date)
       || !inputs.marketDays.every(dateKey) || new Set(inputs.stocks.map((r)=>r?.code)).size!==100) return false;
@@ -75,6 +75,11 @@ async function api(request,env,url) {
   if (request.method==='GET') {
     if (url.pathname.startsWith('/api/market/')) return marketApi(request,url);
     if (url.pathname==='/api/live-data/latest') return json({signal:storedSignal(await loadLatest(env.DB,user))});
+    if (url.pathname==='/api/live-data/base') {
+      const row=await env.DB.prepare(`SELECT observed_date,saved_at,signal_json,inputs_json FROM signal_snapshots
+        WHERE user_id=? ORDER BY observed_date DESC LIMIT 1`).bind(user).first();
+      return json(row?{signal:storedSignal(row),inputs:JSON.parse(row.inputs_json)}:null);
+    }
     const day=url.searchParams.get('date');
     if (!dateKey(day)) return json({error:'请指定有效的交易日'},400);
     const row=await env.DB.prepare(`SELECT observed_date,saved_at,signal_json,inputs_json FROM signal_snapshots
@@ -217,12 +222,12 @@ async function calendar(through) {
   throw new Error('交易日历暂时不可用');
 }
 
-async function stockDaily(symbol,through) {
+async function stockDaily(symbol,through,count=70) {
   let latest=null;
   for (const provider of seriesProviders) {
     try {
       const url=new URL(provider);
-      url.search=new URLSearchParams({symbol,scale:'240',ma:'no',datalen:'70'});
+      url.search=new URLSearchParams({symbol,scale:'240',ma:'no',datalen:String(count)});
       const payload=await upstream(url,'json');
       if (!Array.isArray(payload) || !payload.length || payload.length>70) continue;
       const bars=[];
@@ -241,13 +246,13 @@ async function stockDaily(symbol,through) {
 }
 async function marketApi(request,url) {
   if (request.method!=='GET') return json({error:'请求方法不受支持'},405,{Allow:'GET'});
-  const match=url.pathname.match(/^\/api\/market\/(?:calendar\/(\d{4}-\d{2}-\d{2})|daily\/((?:sh|sz|bj)\d{6})\/(\d{4}-\d{2}-\d{2}))$/);
+  const match=url.pathname.match(/^\/api\/market\/(?:calendar\/(\d{4}-\d{2}-\d{2})|daily\/((?:sh|sz|bj)\d{6})\/(\d{4}-\d{2}-\d{2})(?:\/(\d{1,2}))?)$/);
   const through=match?.[1]??match?.[3];
   const today=shanghaiDate(new Date());
-  if (!dateKey(through) || through>today || through<offset(today,-60)) return json({error:'日期或股票代码无效'},400);
+  if (!dateKey(through) || through>today || through<offset(today,-60) || (match[4] && (+match[4]<1 || +match[4]>70))) return json({error:'日期或股票代码无效'},400);
   try {
     if (match[1]) return json(await calendar(through));
-    return json({bars:await stockDaily(match[2],through)});
+    return json({bars:await stockDaily(match[2],through,match[4]?Number(match[4]):70)});
   } catch (error) {
     console.warn('market data unavailable',match[2]??'calendar');
     return json({error:error.message},503);
@@ -258,7 +263,7 @@ export default {
   async fetch(request,env) {
     const url=new URL(request.url);
     if (url.pathname.startsWith('/api/market/')) return marketApi(request,url);
-    if (url.pathname==='/api/live-data/latest' || url.pathname==='/api/live-data') {
+    if (['/api/live-data/latest','/api/live-data/base','/api/live-data'].includes(url.pathname)) {
       try {return await api(request,env,url);}
       catch (error) {
         console.error('signal snapshot storage failed',error?.message);
