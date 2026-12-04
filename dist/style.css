@@ -11,3 +11,6 @@
 .allocation table {
   min-width: 420px;
 }
+
+.live-actions { display:flex; flex-wrap:wrap; gap:.5rem; justify-content:flex-end; }
+.live-actions [hidden] { display:none; }

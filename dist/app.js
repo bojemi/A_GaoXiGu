@@ -365,12 +365,12 @@ for (const btn of all('[data-series]')) btn.addEventListener('click',()=>{
   drawChart();
 });
 
-function applyLive(payload) {
+function applyLive(payload,selected=false) {
   const hadLive=Boolean(live);
   live=payload;
   fills(q('#screen-date'),true);
   fills(q('#trade-date'),true);
-  if (!hadLive) {
+  if (!hadLive || selected) {
     q('#screen-date').value='live';
     q('#trade-date').value='live';
   }
