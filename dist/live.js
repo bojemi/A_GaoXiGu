@@ -16,11 +16,11 @@ function currentCutoff(now) {
   const today=[parts.year,parts.month,parts.day].join('-');
   return {today,cutoff:Number(parts.hour)>=17?today:stepDays(today,-1)};
 }
-async function request(url, format='json', source='数据源') {
+async function request(url, format='json', source='数据源',timeout=8000) {
   let problem;
   for (let attempt=0;attempt<2;attempt++) {
     try {
-      const response=await fetch(url,{signal:AbortSignal.timeout(8000),credentials:'omit'});
+      const response=await fetch(url,{signal:AbortSignal.timeout(timeout),credentials:url.startsWith('./')?'same-origin':'omit'});
       if (!response.ok) throw new Error(String(response.status));
       if (format==='gbk') return new TextDecoder('gbk').decode(await response.arrayBuffer());
       return await response[format]();
@@ -48,30 +48,10 @@ function readXls(data) {
   }
   return {date,stocks};
 }
-function dailyBars(symbol,through) {
-  return new Promise((resolve,reject)=>{
-    const frame=document.createElement('iframe');
-    frame.hidden=true;
-    frame.title='行情数据';
-    frame.setAttribute('sandbox','allow-scripts');
-    frame.src='./quote-bridge.html?symbol='+encodeURIComponent(symbol);
-    const finish=(rows)=>{
-      clearTimeout(timeout);
-      removeEventListener('message',onMessage);
-      frame.remove();
-      if (!Array.isArray(rows) || !rows.length || rows.length>70 || !rows.every((r)=>r && /^\d{4}-\d{2}-\d{2}$/.test(r.day))) {
-        reject(new Error(symbol+' 日线暂时不可用'));
-        return;
-      }
-      resolve(rows.filter((r)=>r.day<=through && Number(r.close)>0 && Number(r.volume)>0).sort((a,b)=>a.day.localeCompare(b.day)));
-    };
-    const onMessage=(event)=>{
-      if (event.source===frame.contentWindow && event.origin==='null' && event.data?.symbol===symbol) finish(event.data.rows);
-    };
-    const timeout=setTimeout(()=>finish(null),8000);
-    addEventListener('message',onMessage);
-    document.body.append(frame);
-  });
+async function dailyBars(symbol,through) {
+  const {bars}=await request('./api/market/daily/'+symbol+'/'+through,'json',symbol+' 个股日线',11000);
+  if (!Array.isArray(bars) || !bars.length) throw new Error(symbol+' 个股日线暂时不可用');
+  return bars;
 }
 async function getQuotes(pool) {
   const responses=await limited(batches(pool,25),4,async (group)=>{
@@ -139,12 +119,12 @@ async function limited(items,count,work,onTick) {
   return out;
 }
 async function getMarketDates(cutoff,today) {
-  const bars=await dailyBars('sh000001',cutoff);
+  const {days,source}=await request('./api/market/calendar/'+today,'json','A 股交易日历',11000);
   const start=[FIRST_BAR,stepDays(cutoff,-25)].sort().at(-1);
-  const marketDays=bars.map((r)=>r.day).filter((day)=>day>=start);
-  const schedule=scheduleFor(marketDays,cutoff,today);
+  const dated=days.filter((day)=>day>=start);
+  const schedule=scheduleFor(dated,cutoff,today);
   if (!schedule || schedule.asOf<stepDays(cutoff,-12)) throw new Error('无法确认最近的交易日及调仓日');
-  return {schedule,marketDays};
+  return {schedule,marketDays:dated.filter((day)=>day<=cutoff),calendarSource:source};
 }
 function poolCache(readonlyPool) {
   let past=[];
@@ -295,7 +275,7 @@ function shareObservation(tick,record) {
 }
 export async function latestSignal(progress=()=>{},now=new Date()) {
   const {cutoff,today}=currentCutoff(now);
-  const {schedule,marketDays}=await getMarketDates(cutoff,today);
+  const {schedule,marketDays,calendarSource}=await getMarketDates(cutoff,today);
   const date=schedule.signalDate;
   const latest=await request(poolUrl,'arrayBuffer','中证指数成分').then(readXls);
   const archived=poolCache(latest).filter((p)=>p.date<=date && p.date>=stepDays(date,-12)).sort((a,b)=>b.date.localeCompare(a.date))[0];
@@ -304,18 +284,17 @@ export async function latestSignal(progress=()=>{},now=new Date()) {
   progress('核对 '+date+' 信号日的成分股、分红和财报…');
   const [dividends,quotes,finances,shares,market]=await Promise.all([
     getDividends(pool.stocks,schedule.asOf),getQuotes(pool.stocks),getFinances(pool.stocks,date),getShares(pool.stocks,date),
-    limited(pool.stocks,10,async(r)=>{
-      const symbol=r.market+r.code;
-      try {return await dailyBars(symbol,schedule.asOf);}
-      catch {return dailyBars(symbol,schedule.asOf);}
-    },(n)=>{
+    limited(pool.stocks,10,(r)=>dailyBars(r.market+r.code,schedule.asOf),(n)=>{
       if (n%10===0 || n===pool.stocks.length) progress('读取收盘日线 '+n+' / '+pool.stocks.length);
     }),
   ]);
   const errors=market.flatMap((r,i)=>r.error?[pool.stocks[i].code+' '+r.error.message]:[]);
   if (errors.length) throw new Error(errors.length+' 只股票行情无法核验（'+errors[0]+'）');
+  if (!market.some((bars)=>bars.at(-1)?.day===schedule.asOf)) {
+    throw new Error(schedule.asOf+' 的收盘行情暂未更新');
+  }
   const daily=new Map(pool.stocks.map((r,i)=>[r.code,market[i]]));
-  const inputs={schema:1,marketDays,stocks:[]};
+  const inputs={schema:1,marketDays,calendarSource,stocks:[]};
   const stocks=pool.stocks.map((r)=>{
     const bars=daily.get(r.code);
     const tick=quotes.get(r.code)??[];

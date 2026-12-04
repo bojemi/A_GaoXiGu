@@ -15,8 +15,9 @@ export function scheduleFor(days, cutoff, today) {
   const dates=[...new Set(days)].filter((d)=>d<=cutoff).sort();
   const asOf=dates.at(-1);
   if (!asOf) return null;
-  if (weekday(stepDays(cutoff,1))===REBALANCE_WEEKDAY && today>=cutoff && today<=stepDays(cutoff,1) && asOf>=stepDays(cutoff,-5)) {
-    return {tradeDate:stepDays(cutoff,1),signalDate:asOf,asOf,provisional:true};
+  const tomorrow=stepDays(cutoff,1);
+  if (weekday(tomorrow)===REBALANCE_WEEKDAY && days.includes(tomorrow) && today>=cutoff && today<=tomorrow && asOf>=stepDays(cutoff,-5)) {
+    return {tradeDate:tomorrow,signalDate:asOf,asOf,provisional:true};
   }
   const index=dates.findLastIndex((date)=>weekday(date)===REBALANCE_WEEKDAY);
   if (index<1) return null;

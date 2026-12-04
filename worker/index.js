@@ -73,6 +73,7 @@ async function api(request,env,url) {
   if (!user) return json({error:'请登录后打开红利研究台'},401);
   if (!env.DB) return json({error:'网站云数据库暂不可用'},503);
   if (request.method==='GET') {
+    if (url.pathname.startsWith('/api/market/')) return marketApi(request,url);
     if (url.pathname==='/api/live-data/latest') return json({signal:storedSignal(await loadLatest(env.DB,user))});
     const day=url.searchParams.get('date');
     if (!dateKey(day)) return json({error:'请指定有效的交易日'},400);
@@ -112,9 +113,151 @@ async function api(request,env,url) {
     .bind(user,signal.schedule.asOf,started.toISOString(),saved,JSON.stringify(signal),JSON.stringify(inputs)).run();
   return json({signal:storedSignal(await loadLatest(env.DB,user))});
 }
+const SSE_CALENDAR='https://www.sse.com.cn/disclosure/dealinstruc/closed/';
+const SINA_CALENDAR='https://finance.sina.com.cn/realstock/company/klc_td_sh.txt';
+// SSE 2026 annual closures, inclusive. Weekend makeup workdays are non-trading days.
+const SSE_2026=[
+  ['01-01','01-03'],['02-15','02-23'],['04-04','04-06'],['05-01','05-05'],
+  ['06-19','06-21'],['09-25','09-27'],['10-01','10-07'],
+];
+const dayKey=(ms)=>new Date(ms).toISOString().slice(0,10);
+function offset(day,days) {return dayKey(Date.parse(day+'T00:00:00Z')+86400000*days);}
+const seriesProviders=[
+  'https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData',
+  'https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData',
+];
+async function upstream(url,format) {
+  const res=await fetch(url,{signal:AbortSignal.timeout(4500),redirect:'error',headers:{
+    Accept:format==='json'?'application/json':'text/plain,text/html',
+    'User-Agent':'Mozilla/5.0',
+  }});
+  if (!res.ok) throw new Error('行情服务 '+res.status);
+  const size=Number(res.headers.get('content-length')??0);
+  if (size>300_000) throw new Error('上游响应过长');
+  return res[format]();
+}
+
+function findExchangeClosures(html,year) {
+  for (const block of html.matchAll(/<strong>\s*(\d{4})年休市安排\s*<\/strong>([\s\S]*?)<\/table>/gu)) {
+    if (block[1]!==year) continue;
+    const text=block[2].replace(/<[^>]*>/g,'').replace(/\s|&nbsp;/g,'').replace(/（[^）]*）/g,'');
+    const pairs=[...text.matchAll(/(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日(?:至(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日)?休市/g)];
+    if (pairs.length<6) continue;
+    const stamp=(y,m,d)=>y+'-'+m.padStart(2,'0')+'-'+d.padStart(2,'0');
+    return pairs.map(([,y,m,d,endY,endM,endD])=>[
+      stamp(y??year,m,d),stamp(endY??y??year,endM??m,endD??d),
+    ]).filter((r)=>r.every(dateKey));
+  }
+  return [];
+}
+function sinaTradingDays(text) {
+  const encoded=text.match(/\bvar\s+datelist\s*=\s*"([A-Za-z0-9+/]{40,15000})"/)?.[1];
+  if (!encoded) return [];
+  const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const values=[...encoded].map((letter)=>alphabet.indexOf(letter));
+  let bit=0;
+  const read=(length)=>{
+    if (length<0 || length>24 || bit+length>values.length*6) throw new Error('交易日历编码无效');
+    let n=0;
+    for (let i=0;i<length;i++,bit++) n|=((values[Math.floor(bit/6)]>>(bit%6))&1)<<i;
+    return n;
+  };
+  if (read(12)!==139 || (63^read(6))>1) return [];
+  let cursor=read(18)-1;
+  const end=read(18);
+  if (end<=cursor || end-cursor>25000) return [];
+  let width=0,skip=0;
+  const days=[];
+  while (cursor<end) {
+    cursor++;
+    if (cursor%7===3 || cursor%7===4) cursor+=5-cursor%7;
+    if (skip<=0) {
+      if (read(1)) {
+        const direction=read(1)?1:-1;
+        let magnitude=1;
+        while (read(1)) magnitude++;
+        width+=direction*magnitude;
+      }
+      skip=read(width*3)+1;
+      if (!days.length) {
+        days.push(dayKey((7657+cursor)*86400000));
+        skip--;
+      }
+    } else days.push(dayKey((7657+cursor)*86400000));
+    skip--;
+  }
+  return days;
+}
+function fromClosures(start,end,closures) {
+  const days=[];
+  for (let day=start;day<=end;day=offset(day,1)) {
+    const dayOfWeek=weekday(day);
+    if (dayOfWeek!==0 && dayOfWeek!==6 && !closures.some(([a,b])=>a<=day && day<=b)) days.push(day);
+  }
+  return days;
+}
+async function calendar(through) {
+  const start=offset(through,-32);
+  const end=offset(through,1);
+  const years=[...new Set([start.slice(0,4),end.slice(0,4)])];
+  const known=SSE_2026.map(([a,b])=>['2026-'+a,'2026-'+b]);
+  if (years.every((y)=>y==='2026')) return {days:fromClosures(start,end,known),source:'上交所年度休市安排'};
+  const sources=await Promise.allSettled([upstream(SSE_CALENDAR,'text'),upstream(SINA_CALENDAR,'text')]);
+  const exchange=sources[0].status==='fulfilled'?sources[0].value:'';
+  const exchangeYears=years.map((y)=>y==='2026'?known:findExchangeClosures(exchange,y));
+  if (exchangeYears.every((rows)=>rows.length>=6)) {
+    return {days:fromClosures(start,end,exchangeYears.flat()),source:'上交所年度休市安排'};
+  }
+  if (sources[1].status==='fulfilled') {
+    const days=sinaTradingDays(sources[1].value);
+    if (days[0]<=start && days.at(-1)>=offset(end,-4) && days.at(-1)?.slice(0,4)===end.slice(0,4)) {
+      return {days:days.filter((d)=>start<=d&&d<=end),source:'新浪证券交易日历'};
+    }
+  }
+  throw new Error('交易日历暂时不可用');
+}
+
+async function stockDaily(symbol,through) {
+  let latest=null;
+  for (const provider of seriesProviders) {
+    try {
+      const url=new URL(provider);
+      url.search=new URLSearchParams({symbol,scale:'240',ma:'no',datalen:'70'});
+      const payload=await upstream(url,'json');
+      if (!Array.isArray(payload) || !payload.length || payload.length>70) continue;
+      const bars=[];
+      for (const r of payload) {
+        if (!dateKey(r?.day) || r.day>through) continue;
+        const [open,high,low,close,volume]=['open','high','low','close','volume'].map((k)=>Number(r[k]));
+        if ([open,high,low,close,volume].every(Number.isFinite) && close>0 && volume>0) bars.push({day:r.day,open,high,low,close,volume});
+      }
+      bars.sort((a,b)=>a.day.localeCompare(b.day));
+      if (bars.at(-1)?.day===through) return bars;
+      if (bars.length && (!latest || bars.at(-1).day>latest.at(-1).day)) latest=bars;
+    } catch { /* Try the next endpoint. */ }
+  }
+  if (latest) return latest;
+  throw new Error(symbol+' 个股日线暂时不可用');
+}
+async function marketApi(request,url) {
+  if (request.method!=='GET') return json({error:'请求方法不受支持'},405,{Allow:'GET'});
+  const match=url.pathname.match(/^\/api\/market\/(?:calendar\/(\d{4}-\d{2}-\d{2})|daily\/((?:sh|sz|bj)\d{6})\/(\d{4}-\d{2}-\d{2}))$/);
+  const through=match?.[1]??match?.[3];
+  const today=shanghaiDate(new Date());
+  if (!dateKey(through) || through>today || through<offset(today,-60)) return json({error:'日期或股票代码无效'},400);
+  try {
+    if (match[1]) return json(await calendar(through));
+    return json({bars:await stockDaily(match[2],through)});
+  } catch (error) {
+    console.warn('market data unavailable',match[2]??'calendar');
+    return json({error:error.message},503);
+  }
+}
+
 export default {
   async fetch(request,env) {
     const url=new URL(request.url);
+    if (url.pathname.startsWith('/api/market/')) return marketApi(request,url);
     if (url.pathname==='/api/live-data/latest' || url.pathname==='/api/live-data') {
       try {return await api(request,env,url);}
       catch (error) {
