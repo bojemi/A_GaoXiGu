@@ -25,7 +25,7 @@ function validUpload(value,now) {
       || !stocks.every((r)=>r && codeKey(r.code) && typeof r.name==='string' && r.name.length<=80
         && typeof r.passed==='boolean' && (!r.passed || [r.yield,r.pe,r.cap,r.change,r.growth,r.volume].every(Number.isFinite)))) return false;
   const codes=new Set(stocks.map((r)=>r.code));
-  if (codes.size!==100 || !Array.isArray(signal.exits) || signal.exits.length>5
+  if (codes.size!==100 || !Array.isArray(signal.exits) || signal.exits.length>10
       || !signal.exits.every((r)=>r && codes.has(r.code) && dateKey(r.date) && r.date>=signal.tradeDate
         && r.date<=clock.asOf && Number.isFinite(r.change) && ['止盈','止损'].includes(r.reason))) return false;
   if (!inputs || ![1,2].includes(inputs.schema) || !Array.isArray(inputs.stocks) || inputs.stocks.length!==100
