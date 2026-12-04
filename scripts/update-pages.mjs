@@ -1,11 +1,11 @@
-import {readFile, writeFile} from 'node:fs/promises';
+import {appendFile, readFile, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
 import {intradaySignal, latestSignal} from '../dist/live.js';
 import worker from '../worker/index.js';
 
 const [statePath, outputPath, mode] = process.argv.slice(2);
-if (!statePath || !outputPath) throw new Error('Usage: node scripts/update-pages.mjs INPUT_STATE OUTPUT_DIRECTORY [probe|manual]');
+if (!statePath || !outputPath) throw new Error('Usage: node scripts/update-pages.mjs INPUT_STATE OUTPUT_DIRECTORY [probe|manual|scheduled]');
 const state = await readFile(statePath, 'utf8').catch(error => {
   if (error.code !== 'ENOENT') throw error;
   return readFile(new URL('../dist/market-baseline.json', import.meta.url), 'utf8');
@@ -21,8 +21,27 @@ globalThis.fetch = (url, options) => {
   return networkFetch(url, options);
 };
 
+const now = new Date();
+const shanghai = {timeZone:'Asia/Shanghai'};
+const today = new Intl.DateTimeFormat('sv-SE', {...shanghai, year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
+if (mode === 'scheduled') {
+  const time = new Intl.DateTimeFormat('en-GB', {...shanghai, hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(now);
+  const inSession = (time >= '09:30' && time <= '11:30') || (time >= '13:00' && time <= '15:00');
+  let tradingDay = false;
+  if (inSession) {
+    const response = await market('/api/market/calendar/'+today);
+    const calendar = await response.json();
+    if (!response.ok || !Array.isArray(calendar.days)) throw new Error('无法核实交易日历');
+    tradingDay = calendar.days.includes(today);
+  }
+  if (!tradingDay) {
+    if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, 'skipped=true\n');
+    console.log('休市或工作流延迟至交易时段外，跳过本次更新');
+    process.exit(0);
+  }
+}
+
 if (mode === 'probe') {
-  const today = new Intl.DateTimeFormat('sv-SE', {timeZone:'Asia/Shanghai', year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
   const checks = [
     ['SSE calendar', () => market('/api/market/calendar/'+today), async r => (await r.json()).days?.length>0],
     ['Sina daily', () => market('/api/market/daily/sh601919/'+today+'/5'), async r => (await r.json()).bars?.length>0],
@@ -38,21 +57,13 @@ if (mode === 'probe') {
   for (const item of results) console.log(item.status==='fulfilled' ? item.value : item.reason.message);
   if (results.some(item => item.status==='rejected')) process.exitCode=1;
 } else {
-  const next = await latestSignal(console.log);
+  const next = await latestSignal(console.log,now);
   if (next.inputs.asOf < prior.inputs.asOf || !Array.isArray(next.signal.stocks) || next.signal.stocks.length!==100) {
     throw new Error('Refusing to publish an older or incomplete snapshot');
   }
   const snapshotPath = resolve(outputPath,'pages-snapshot.json');
-  const published = mode === 'manual' ? await intradaySignal(next) : next.signal;
-  const current = await readFile(snapshotPath,'utf8').then(JSON.parse).catch(error => {
-    if (error.code !== 'ENOENT') throw error;
-    return null;
-  });
-  if (mode !== 'manual' && current?.mode === 'manual-quote' && current.date > next.inputs.asOf) {
-    console.log('Keeping manual quote snapshot until its trading day has closed');
-  } else {
-    await writeFile(snapshotPath, JSON.stringify(published));
-  }
+  const published = mode === 'manual' || mode === 'scheduled' ? await intradaySignal(next,now) : next.signal;
+  await writeFile(snapshotPath, JSON.stringify(published));
   await writeFile(statePath, JSON.stringify(next));
   console.log('Snapshot checked through ' + next.inputs.asOf);
 }
