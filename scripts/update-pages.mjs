@@ -42,8 +42,17 @@ if (mode === 'probe') {
   if (next.inputs.asOf < prior.inputs.asOf || !Array.isArray(next.signal.stocks) || next.signal.stocks.length!==100) {
     throw new Error('Refusing to publish an older or incomplete snapshot');
   }
+  const snapshotPath = resolve(outputPath,'pages-snapshot.json');
   const published = mode === 'manual' ? await intradaySignal(next) : next.signal;
-  await writeFile(resolve(outputPath,'pages-snapshot.json'), JSON.stringify(published));
+  const current = await readFile(snapshotPath,'utf8').then(JSON.parse).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (mode !== 'manual' && current?.mode === 'manual-quote' && current.date > next.inputs.asOf) {
+    console.log('Keeping manual quote snapshot until its trading day has closed');
+  } else {
+    await writeFile(snapshotPath, JSON.stringify(published));
+  }
   await writeFile(statePath, JSON.stringify(next));
   console.log('Snapshot checked through ' + next.inputs.asOf);
 }

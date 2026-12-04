@@ -67,7 +67,7 @@ DIVIDEND_RESEARCH_DATA_DIR=restored/scratch python scratch/original/report.py
 
 ## GitHub 自动更新
 
-公开展示页为 https://bojemi.github.io/A_GaoXiGu/。工作日北京时间 18:20 后，`Update dividend dashboard` 从最近一次保存的输入增量取数。也可从仓库的 Actions 页面选择 Run workflow。若只想检查数据源，可勾选 `probe_only`。
+公开展示页为 https://bojemi.github.io/A_GaoXiGu/。GitHub 每 10 分钟触发一次 `Update dividend dashboard`，从最近一次保存的输入检查收盘增量。若当天只有盘中手动快照，定时任务会等当天收盘数据可用后再替换它。也可从仓库的 Actions 页面选择 Run workflow。若只想检查数据源，可勾选 `probe_only`。
 
 输入快照保存到 `data-snapshots` 分支。信号通过校验后才进入发布步骤。数据源或计算失败时，Pages 继续展示上一次发布的快照。
 

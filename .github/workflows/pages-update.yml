@@ -1,7 +1,7 @@
 name: Update dividend dashboard
 on:
   schedule:
-    - cron: '20 10 * * 1-5'
+    - cron: '*/10 * * * *'
   workflow_dispatch:
     inputs:
       probe_only:
@@ -67,4 +67,11 @@ jobs:
         if: inputs.probe_only != true
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds" --jq .status
+        run: |
+          commit=$(git -C public-site rev-parse HEAD)
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/pages/builds/latest" --jq '[.commit,.status]|join(" ")') || latest=''
+          if [ "$latest" = "$commit built" ] || [ "$latest" = "$commit building" ] || [ "$latest" = "$commit queued" ]; then
+            echo 'Pages already built or building this commit'
+            exit 0
+          fi
+          gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds" --jq .status
