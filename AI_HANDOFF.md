@@ -1,6 +1,14 @@
-# 给下一个 AI 的提示词
+# 给 Gemini 的项目交接提示词
 
-接手我在 GitHub 上的「红利研究台」，仓库是 https://github.com/bojemi/A_GaoXiGu 。公开前端是 https://bojemi.github.io/A_GaoXiGu/ 。先读 README、当前 `main` 和 Actions 日志，确认最新部署及分支状态，再根据我接下来的需求修改。用中文交流。
+你是 Gemini。请通过我在当前会话中连接的 GitHub，接手「红利研究台」。仓库是 `bojemi/A_GaoXiGu`，GitHub 是项目的实际工作来源，新会话可以直接从仓库取得代码和数据。用中文交流。
+
+- [GitHub 仓库](https://github.com/bojemi/A_GaoXiGu)
+- [公开前端](https://bojemi.github.io/A_GaoXiGu/)
+- [Actions 更新工作流](https://github.com/bojemi/A_GaoXiGu/actions/workflows/pages-update.yml)
+
+开始时先从 GitHub 读取 `main` 最新提交和 README，确认你能读取实际发布分支 `gh-pages`、数据分支 `data-snapshots` 和 Actions 日志，再核对公网显示的快照。以查到的提交和运行记录为准。交接说明里的日期是核验基线。
+
+先确认本次 Gemini 接入可以执行哪些操作。读取源码、提交或开 PR、手动运行 Actions 是不同权限。若只有读取权限，继续完成代码分析和验证计划，并给出可以审阅的补丁及应修改的分支。若本次有修改权限且我要求实施，提交到任务对应的分支，涉及发布时核对 Actions 结果和公网内容。汇报时区分已查阅、已修改、已提交、已发布、已验证，附实际提交、PR 或运行链接。遇到授权限制，用 GitHub 的授权流程处理，勿要求我在聊天中粘贴令牌。
 
 已确认的产品约定：
 
@@ -10,6 +18,6 @@
 - 我周四约 14:30 用盘中信号决定是否调仓。最多 5 只、每只目标 20%、不足部分留现金，名单相同也检查仓位。网页提供信号和试算，交易由我在券商端处理。盘中 5 日均量包含当日累计量，不做全天外推。无效、过期报价不得当成最新数据；失败时保留上次有效快照。
 - 历史回测与实盘信号分开。十年回测继续按周四前一交易日的收盘数据选股、周四收盘模拟成交。不能将 14:30 盘中信号写入历史日线或用来声称已有盘中回测业绩。分红和财报按届时已经披露的数据处理，保留股本公告日和生效日的区别。
 
-关键入口：`.github/workflows/pages-update.yml` 调度和发布，`scripts/update-pages.mjs` runner，`dist/live.js` 取数和选股，`worker/index.js` 行情路由，`scratch/original/report.py` 十年回测。若缺输入，按 README 从数据分支恢复并核对 SHA-256。
+关键入口包括 `.github/workflows/pages-update.yml` 调度和发布，`scripts/update-pages.mjs` runner，`dist/live.js` 取数和选股，`worker/index.js` 行情路由，`scratch/original/report.py` 十年回测。若缺输入，按 README 从数据分支恢复并核对 SHA-256。
 
 交接时已验证从 GitHub 恢复及十年复算、真实收盘行情的手动运行与 Pages 发布，以及 14:30 模拟计算。新盘中定时规则已部署，目前首要待办是验证真实开市时段的定时增量和周四 14:30 手动更新。核对 Actions 是否真的运行、成交时段和报价时间、覆盖数、增量来源、输出是否发布到公网。若交易尚未开始，先做好可重复的模拟检查，并明确区分模拟与真实验收。收到我指定的新任务后，优先完成并验证那项需求。

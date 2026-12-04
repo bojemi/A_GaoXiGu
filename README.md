@@ -74,8 +74,14 @@ DIVIDEND_RESEARCH_DATA_DIR=restored/scratch python scratch/original/report.py
 
 [GitHub Actions](https://github.com/bojemi/A_GaoXiGu/actions/workflows/pages-update.yml)
 
+## 使用 Gemini 接手
+
+1. 在 Gemini 当前会话连接 GitHub，选择 `bojemi/A_GaoXiGu`，然后粘贴 [Gemini 交接提示词](AI_HANDOFF.md)。
+2. 让 Gemini 从 GitHub 读取 `main`、`gh-pages`、`data-snapshots` 和最新 Actions 运行记录。项目文件和数据恢复均可直接从 GitHub 获取。
+3. 在本次接入有相应权限时，Gemini 可按你的具体任务提交修改、开 PR 或触发工作流。如果当前接入只能读取，可以先让它给出可审阅的补丁，再由你或具备权限的开发环境应用。发布后的核对依据是 GitHub Actions 运行记录和公网实际显示的内容。
+
 ## 交接状态
 
 截至 2026-12-04，已验证可只从 GitHub 下载源码和数据后复算十年结果。已用 14:30 模拟报价验证盘中逻辑，并用 2026-12-04 真实行情验证手动工作流和 Pages 发布，当次取得 100/100 只有效报价。交易时段定时配置已发布，非盘中跳过已验证，首次真实开市时段的自动增量链路及周四 14:30 的数据与发布延迟仍待核对。
 
-[交接提示词](AI_HANDOFF.md)
+[复制给 Gemini 的完整提示词](https://raw.githubusercontent.com/bojemi/A_GaoXiGu/main/AI_HANDOFF.md)
