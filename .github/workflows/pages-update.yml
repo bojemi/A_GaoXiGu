@@ -39,7 +39,14 @@ jobs:
         run: node scripts/update-pages.mjs data-state/live-inputs.json public-site probe
       - name: Fetch and validate incremental signal
         if: inputs.probe_only != true
-        run: node scripts/update-pages.mjs data-state/live-inputs.json public-site
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = workflow_dispatch ]; then
+            node scripts/update-pages.mjs data-state/live-inputs.json public-site manual
+          else
+            node scripts/update-pages.mjs data-state/live-inputs.json public-site
+          fi
       - name: Save validated input snapshot
         if: inputs.probe_only != true
         working-directory: data-state

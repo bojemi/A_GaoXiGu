@@ -420,6 +420,55 @@ export async function latestSignal(progress=()=>{},now=new Date()) {
     stocks,schedule,exits,addedBars:inputs.addedBars},inputs};
 }
 
+// Manual workflow estimates are kept separate from completed daily history.
+export async function intradaySignal(closed,now=new Date()) {
+  const {today}=currentCutoff(now);
+  const hhmm=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(now);
+  const {days}=await request('./api/market/calendar/'+today,'json','A 股交易日历',11000);
+  if (!days.includes(today) || hhmm<'09:30') return closed.signal;
+  const inputs=closed.inputs;
+  const pool=inputs.stocks;
+  const [quotes,dividends,finances,shares]=await Promise.all([
+    getQuotes(pool),
+    inputs.dividendsThrough<today?getDividends(pool,today,inputs.dividendsThrough):new Map(),
+    inputs.financialsThrough<today?getFinances(pool,today,inputs.financialsThrough):new Map(),
+    inputs.sharesThrough<today?getShares(pool,today,inputs.sharesThrough):new Map(),
+  ]);
+  const sessionTime=hhmm>='15:00'?'15:00':hhmm>='11:30'&&hhmm<'13:00'?'11:30':hhmm;
+  const freshness=Date.parse(today+'T'+sessionTime+':00+08:00')-5*60000;
+  const received=Date.now();
+  const stamps=[];
+  const stocks=pool.map(row=>{
+    const {code,name,market}=row;
+    const tick=quotes.get(code)??[];
+    const price=numeric(tick[3]), lots=numeric(tick[6]), stamp=tick[30]??'';
+    const quoteTime=/^\d{14}$/.test(stamp)
+      ?today+'T'+stamp.slice(8,10)+':'+stamp.slice(10,12)+':'+stamp.slice(12,14)+'+08:00':null;
+    const timestamp=Date.parse(quoteTime);
+    if (compactDate(stamp)!==today || !(timestamp>=freshness && timestamp<=received+60000) || !(price>0 && lots>0)) {
+      return {code,name,market,passed:false,reason:'暂无有效当日报价'};
+    }
+    stamps.push(quoteTime);
+    const events=new Map(uniqueRows([...row.dividends,...(dividends.get(code)?.values()??[])],
+      e=>[e.ex,e.year,e.amount,e.bonus].join(',')).map((e,i)=>[i,e]));
+    const finance=new Map(uniqueRows([...row.financials,...(finances.get(code)?.values()??[])],
+      f=>f.REPORT_DATE+'|'+f.NOTICE_DATE).filter(f=>f.NOTICE_DATE.slice(0,10)<=today)
+      .sort((a,b)=>a.NOTICE_DATE.localeCompare(b.NOTICE_DATE)).map(f=>[f.REPORT_DATE.slice(0,10),f]));
+    const observation=shares.get(code)??shareObservation(tick,null)??row.shares;
+    const volume=lots*100;
+    const daily=row.daily.filter(bar=>bar[0]<today).map(asTradeBar);
+    daily.push({day:today,close:price,volume});
+    const metrics=getTradeMetrics({code,name,market},today,tick,events,observation,daily);
+    return {...addFinance(metrics,finance,events,today),quoteTime,intradayVolume:volume};
+  });
+  if (!stamps.length) throw new Error('没有取得有效的当日报价，保留上次发布的信号');
+  stamps.sort();
+  const nextThursday=days.find(day=>day>=today && new Date(day+'T00:00:00Z').getUTCDay()===4);
+  return {...closed.signal,stocks,tradeDate:nextThursday??null,date:today,exits:[],
+    mode:'manual-quote',quoteTime:stamps.at(-1),quoteCount:stamps.length,
+    schedule:{...closed.signal.schedule,asOf:today}};
+}
+
 const archiveApi='./api/live-data';
 async function readCloud(payload) {
   const options=payload?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}:{};

@@ -70,3 +70,9 @@ DIVIDEND_RESEARCH_DATA_DIR=restored/scratch python scratch/original/report.py
 公开展示页为 https://bojemi.github.io/A_GaoXiGu/。工作日北京时间 18:20 后，`Update dividend dashboard` 从最近一次保存的输入增量取数。也可从仓库的 Actions 页面选择 Run workflow。若只想检查数据源，可勾选 `probe_only`。
 
 输入快照保存到 `data-snapshots` 分支。信号通过校验后才进入发布步骤。数据源或计算失败时，Pages 继续展示上一次发布的快照。
+
+### 手动查看当日报价
+
+在 Pages 点击「前往更新数据」，再选 Run workflow。开市日北京时间 09:30 后，手动任务以运行时取得的最新有效报价重新筛选。公开页标注报价时间和覆盖数量。近 5 日均量包含当日累计成交量，不对剩余交易时间外推。财报和分红用已经披露的数据。同日行情尚不可用时保留已发布结果。
+
+盘中快照不写入已收盘的日线序列。定时任务及历史回测继续按原收盘口径处理。

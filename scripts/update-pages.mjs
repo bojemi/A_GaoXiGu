@@ -1,11 +1,11 @@
 import {readFile, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
-import {latestSignal} from '../dist/live.js';
+import {intradaySignal, latestSignal} from '../dist/live.js';
 import worker from '../worker/index.js';
 
 const [statePath, outputPath, mode] = process.argv.slice(2);
-if (!statePath || !outputPath) throw new Error('Usage: node scripts/update-pages.mjs INPUT_STATE OUTPUT_DIRECTORY [probe]');
+if (!statePath || !outputPath) throw new Error('Usage: node scripts/update-pages.mjs INPUT_STATE OUTPUT_DIRECTORY [probe|manual]');
 const state = await readFile(statePath, 'utf8').catch(error => {
   if (error.code !== 'ENOENT') throw error;
   return readFile(new URL('../dist/market-baseline.json', import.meta.url), 'utf8');
@@ -42,7 +42,8 @@ if (mode === 'probe') {
   if (next.inputs.asOf < prior.inputs.asOf || !Array.isArray(next.signal.stocks) || next.signal.stocks.length!==100) {
     throw new Error('Refusing to publish an older or incomplete snapshot');
   }
-  await writeFile(resolve(outputPath,'pages-snapshot.json'), JSON.stringify(next.signal));
+  const published = mode === 'manual' ? await intradaySignal(next) : next.signal;
+  await writeFile(resolve(outputPath,'pages-snapshot.json'), JSON.stringify(published));
   await writeFile(statePath, JSON.stringify(next));
   console.log('Snapshot checked through ' + next.inputs.asOf);
 }
