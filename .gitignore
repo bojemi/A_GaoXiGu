@@ -9,6 +9,7 @@ __pycache__/
 .sites-runtime/
 build/
 reports/
+restored/
 scratch/full/stock_cache/
 scratch/full/pools.tsv
 scratch/full/factors.csv

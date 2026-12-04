@@ -10,6 +10,7 @@ A 股高股息轮动策略。开市周四调仓，按前一交易日收盘数据
 | Codex 云工作区 `/workspace/scratch` | 可重跑十年回测的原始输入和数据源缓存 |
 | Codex 云工作区 `/workspace/高股息研究/行情与基本面数据` | 截至 2026-12-04 的核对数据库及按代码导出的日线、分红、财报和股本数据 |
 | 网站 D1 数据库 | 登录后点「获取最新数据」生成的行情与信号快照 |
+| GitHub 私有 Release | 可独立恢复的回测数据和行情核对数据快照，附 SHA-256 校验文件 |
 
 `dist/backtest.xlsx` 是 2016-12-02 至 2026-12-02 的周四回测明细。历史股池采用按披露日启用的中证红利成分代理，回测计入股息税、交易费用和滑点。
 
@@ -33,7 +34,7 @@ node worker/build.mjs build
 
 ## 重算历史回测
 
-在 Codex 云工作区用 Python 3.12 运行。数据目录需要包含 `full/stock_cache/`、`five/`、`original/early-dividends.json` 和两条指数全收益序列。本地可从 Codex 项目包取出这些输入，使用同一变量指定数据目录。
+在当前 Codex 云工作区用 Python 3.12 运行。数据目录包含 `full/stock_cache/`、`five/`、`original/early-dividends.json` 和两条指数全收益序列。
 
 ```sh
 python -m pip install -r requirements.txt
@@ -41,3 +42,27 @@ DIVIDEND_RESEARCH_DATA_DIR=/workspace/scratch python scratch/original/report.py
 ```
 
 报告会写入 `reports/`，同时更新 `dist/` 的历史数据。
+
+## 更换 Codex 账号或工作区
+
+在新工作区连接仍有权限访问此私有仓库的 GitHub 账号，添加 `bojemi/A_GaoXiGu`。仓库里保留源码，完整数据可从数据快照下载。[2026-12-04 数据快照](https://github.com/bojemi/A_GaoXiGu/releases/tag/data-2026-12-04)
+
+两个压缩包分别用于复算和日常核对。
+
+- `backtest-inputs-2026-12-04.zip` 解压后提供完整的 `scratch/` 回测输入与历史股池。
+- `market-audit-2026-12-04.zip` 含 269 只证券的行情、分红、财报和股本数据、SQLite 数据库、按代码的 CSV 及数据口径。行情收盘截至 2026-12-04。
+- `SHA256SUMS.txt` 用于校验下载文件。
+
+在新云工作区的仓库目录内，可以按以下步骤恢复和复算。
+
+```sh
+gh release download data-2026-12-04 --repo bojemi/A_GaoXiGu --dir restored
+cd restored
+sha256sum -c SHA256SUMS.txt
+cd ..
+python -m zipfile -e restored/backtest-inputs-2026-12-04.zip restored
+python -m pip install -r requirements.txt
+DIVIDEND_RESEARCH_DATA_DIR=restored/scratch python scratch/original/report.py
+```
+
+如需在另一账号重新发布网站，可用仓库的 Worker 源码创建新 Sites 项目，换用新项目的托管 ID 并应用 D1 迁移。当前站点的地址、访问权限和运行数据库由原 Sites 项目管理。较新的运行快照可从网站「下载本轮数据」导出。
