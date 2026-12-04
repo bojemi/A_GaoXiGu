@@ -77,7 +77,7 @@ function weightsText(count) {
 function fills(select, wantLive = false) {
   const prev = select.value;
   select.replaceChildren(
-    ...(wantLive && live ? [new Option(live.tradeDate + ' 公开快照','live')] : []),
+    ...(wantLive && live ? [new Option((live.tradeDate??live.date) + (live.mode==='manual-quote'?' 当日报价':' 公开快照'),'live')] : []),
     new Option(snapshotKey + ' 截图复核', snapshotKey),
     ...Object.keys(db.history).sort().reverse().map((date) => new Option(date + ' 周四调仓',date))
   );
@@ -100,10 +100,10 @@ function renderShortlist() {
   const tbody = q('#shortlist');
   tbody.replaceChildren();
   const key=live?'live':db.finalSignal;
-  q('#shortlist-title').textContent=live ? '公开快照目标股' : '最近回测信号';
+  q('#shortlist-title').textContent=live ? (live.mode==='manual-quote'?'当日报价筛选结果':'公开快照目标股') : '最近回测信号';
   const targets=activeTargets(key);
-  const tradeDate=live?.tradeDate??key;
-  q('#shortlist-date').textContent=tradeDate+' 调仓 · '+weightsText(targets.length);
+  const tradeDate=live?.tradeDate??live?.date??key;
+  q('#shortlist-date').textContent=tradeDate+(live?.mode==='manual-quote'?' 盘中试算 · ':' 调仓 · ')+weightsText(targets.length);
   if (!targets.length) cells(tbody,['本轮目标为空仓']);
   for (const a of targets) {
     cells(tbody,[stockName(a),badge(a.score),formatNum(a.price),a.yield==null?'—':formatNum(a.yield)+'%',formatNum(a.pe),move(a.growth),move(a.change)]);
@@ -162,7 +162,7 @@ async function renderScreen() {
     else btn.parentElement.removeAttribute('aria-sort');
   }
   q('#screen-source').textContent = key === 'live'
-    ? '公开快照 · '+live.tradeDate+' 调仓 · '+live.date+' 收盘信号'
+    ? (live.mode==='manual-quote'?'当日报价试算 · '+live.date+' · 均量含当日累计成交量':'公开快照 · '+live.tradeDate+' 调仓 · '+live.date+' 收盘信号')
     : key === snapshotKey
       ? '用当日公开数据重算。与截图核对 5 只股票及 100、80、60、40、20 分。'
       : db.signalDates[key]+' 收盘信号 · 历史股池代理 '+db.poolSizes[key]+' 只 · '+winners.length+' 只目标股';
@@ -221,7 +221,7 @@ function renderTrade(event) {
   output.replaceChildren(proposal('拟调入',swapIn,'in'),proposal('保留并核对仓位',kept,'keep'),proposal('拟清仓',swapOut,'out'));
   if (unresolved.length) output.append(proposal('未识别，请核对代码',unresolved,'out'));
   output.hidden=false;
-  const tradeDate=key==='live'?live.tradeDate+(live.cached?' 缓存':''):key===snapshotKey?key+' 截图复核':key+' 周四调仓';
+  const tradeDate=key==='live'?(live.tradeDate??live.date)+(live.mode==='manual-quote'?' 当日报价试算':live.cached?' 缓存':''):key===snapshotKey?key+' 截图复核':key+' 周四调仓';
   note.textContent=tradeDate+' · '+weightsText(winners.length);
   const box=el('div',null,'table-wrap allocation');
   const table=el('table');
@@ -394,7 +394,9 @@ async function start() {
     if (!snapshot.ok) throw new Error('快照读取失败');
     const signal=await snapshot.json();
     applyLive(signal);
-    q('#pages-status').textContent='行情截至 '+signal.schedule.asOf+' · '+signal.tradeDate+' 调仓 · '+signal.date+' 收盘信号';
+    q('#pages-status').textContent=signal.mode==='manual-quote'
+      ?'当日报价 '+signal.quoteTime.slice(0,19).replace('T',' ')+'（北京时间） · '+signal.quoteCount+'/'+signal.stocks.length+' 只有效 · 均量含当日累计成交量'
+      :'行情截至 '+signal.schedule.asOf+' · '+signal.tradeDate+' 调仓 · '+signal.date+' 收盘信号';
   } catch {
     q('#pages-status').textContent='快照读取失败，仍可查看历史回测。';
   }
