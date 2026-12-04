@@ -1,40 +1,43 @@
 # 红利研究台
 
-A 股高股息轮动策略。开市周四调仓，按前一交易日收盘数据选股。最多持有 5 只，每只目标为总资产的 20%，不足部分留现金。名单相同也重新计算目标仓位。
+A 股高股息周四轮动研究和展示。线上使用 GitHub Actions 取数并发布到 GitHub Pages。访问网页可查看最新发布的信号、回测、选股名单和调仓试算。[打开红利研究台](https://bojemi.github.io/A_GaoXiGu/)
 
-## 项目维护和数据位置
+## 当前策略和回测
+
+- 目标组合最多 5 只，每只占总资产的 20%，剩余仓位留现金。即使名单相同，调仓试算也会重新计算目标仓位。
+- 线上盘中快照按工作流实际取得的最新有效报价筛选，方便周四 14:30 人工判断是否调仓。报价时间和有效报价数量显示在页面上。近 5 日均量包含当天累计成交量，不向剩余交易时间外推。
+- 历史回测用周四前一交易日的收盘数据选股，在开市周四按收盘价模拟成交。周四休市时跳过。股息税、交易费用和滑点计入回测。
+- 回测区间为 2016-12-02 至 2026-12-02，共 492 个调仓日。累计收益 448.10%，年化 18.55%，最大回撤 16.09%。历史股池使用按披露日启用的中证红利成分代理，排序权重和部分筛选口径为复现推定。
+
+[回测 Excel](dist/backtest.xlsx)
+
+## 项目入口
 
 | 位置 | 内容 |
 | --- | --- |
-| 此 GitHub 仓库 | 网站前端、Worker、数据库迁移、回测脚本和网站运行所需的历史信号及增量起点 |
-| Codex 云工作区 `/workspace/scratch` | 可重跑十年回测的原始输入和数据源缓存 |
-| Codex 云工作区 `/workspace/高股息研究/行情与基本面数据` | 截至 2026-12-04 的核对数据库及按代码导出的日线、分红、财报和股本数据 |
-| 网站 D1 数据库 | 登录后点「获取最新数据」生成的行情与信号快照 |
-| GitHub 私有数据分支 `data-snapshots` | 可独立恢复的回测数据和行情核对数据快照，附 SHA-256 校验文件 |
+| `main` | 前端和策略源码、GitHub workflow、回测脚本 |
+| `gh-pages` | Pages 实际发布的 HTML、JavaScript 和 `pages-snapshot.json` |
+| `data-snapshots` | 运行用的 `live-inputs.json`、可独立恢复的回测输入、行情核对数据库及校验文件 |
+| `dist/live.js` | 日线增量取数、盘中报价筛选和排名 |
+| `worker/index.js` | 交易日历及个股日线请求处理，GitHub runner 在进程内调用行情路由 |
+| `scripts/update-pages.mjs` | GitHub runner 入口，计算并提交校验后的快照 |
+| `.github/workflows/pages-update.yml` | 定时和手动触发、提交数据分支、触发 Pages 分支构建 |
 
-`dist/backtest.xlsx` 是 2016-12-02 至 2026-12-02 的周四回测明细。历史股池采用按披露日启用的中证红利成分代理，回测计入股息税、交易费用和滑点。
-
-线上网站通过 Sites 运行。GitHub 用于日常开发，网站版本通过 Sites 发布流程部署。
-
-https://dividend-research-7794.famedsquid64.chatgpt.site
+仓库及其分支目前公开。工作流通过 GitHub 提供的权限更新分支。旧版 Sites、D1 及 Codex 云工作区只用于历史保留或本地查询，GitHub 线上更新可以独立运行。
 
 ## 本地预览
 
-在仓库根目录运行以下命令，浏览器打开 http://localhost:8000。静态预览可查看历史信号和回测。线上增量取数和写入需要 Sites 上的 Worker 和 D1。
+当前公开页的模板在 `gh-pages` 分支。从仓库根目录运行，打开 http://localhost:8000 。
 
 ```sh
-python -m http.server 8000 --directory dist
-```
-
-用 Node.js 生成 Sites 构建文件。
-
-```sh
-node worker/build.mjs build
+git fetch origin gh-pages
+git worktree add --detach ../A_GaoXiGu-pages FETCH_HEAD
+python -m http.server 8000 --directory ../A_GaoXiGu-pages
 ```
 
 ## 重算历史回测
 
-在当前 Codex 云工作区用 Python 3.12 运行。数据目录包含 `full/stock_cache/`、`five/`、`original/early-dividends.json` 和两条指数全收益序列。
+用 Python 3.12 运行。当前 Codex 云工作区的输入位于 `/workspace/scratch`。数据目录包含 `full/stock_cache/`、`five/`、`original/early-dividends.json` 和两条指数全收益序列。
 
 ```sh
 python -m pip install -r requirements.txt
@@ -43,9 +46,9 @@ DIVIDEND_RESEARCH_DATA_DIR=/workspace/scratch python scratch/original/report.py
 
 报告会写入 `reports/`，同时更新 `dist/` 的历史数据。
 
-## 更换 Codex 账号或工作区
+## 从 GitHub 恢复回测数据
 
-在新工作区连接仍有权限访问此私有仓库的 GitHub 账号，添加 `bojemi/A_GaoXiGu`。仓库里保留源码，完整数据可从数据快照下载。[2026-12-04 数据快照](https://github.com/bojemi/A_GaoXiGu/tree/data-snapshots/2026-12-04)
+克隆 `bojemi/A_GaoXiGu` 后，可另外下载数据分支并校验文件。[2026-12-04 数据快照](https://github.com/bojemi/A_GaoXiGu/tree/data-snapshots/2026-12-04)
 
 两个压缩包分别用于复算和日常核对。
 
@@ -63,16 +66,16 @@ python -m pip install -r requirements.txt
 DIVIDEND_RESEARCH_DATA_DIR=restored/scratch python scratch/original/report.py
 ```
 
-如需在另一账号重新发布网站，可用仓库的 Worker 源码创建新 Sites 项目，换用新项目的托管 ID 并应用 D1 迁移。当前站点的地址、访问权限和运行数据库由原 Sites 项目管理。较新的运行快照可从网站「下载本轮数据」导出。
+## 更新信号
 
-## GitHub 自动更新
+- **定时**。北京时间开市日 **09:30–11:30、13:00–15:00** 每 10 分钟触发。工作流按实际开始时间和交易日历校验，午休、休市或排队跨出交易时段时跳过。
+- **手动**。网页点「前往更新数据」，在 GitHub Actions 点 **Run workflow**。持有仓库写权限的用户可运行。开市日 09:30 后以实际运行时的最新有效当日报价重算，休市和开盘前使用最近可用的收盘信号。只想检查数据源时可勾选 `probe_only`。
+- **数据和发布**。历史日线及已披露基本面数据按增量获取，当日报价每次重新获取。盘中快照和完整日线分别保存。校验通过后才写入分支并请求 Pages 构建，失败时继续展示上次成功发布的快照。
 
-公开展示页为 https://bojemi.github.io/A_GaoXiGu/。GitHub 在北京时间 A 股交易日 09:30–11:30 和 13:00–15:00，每 10 分钟运行一次 `Update dividend dashboard`。定时与手动运行均用实际运行时的最新有效报价重新选股。休市或延迟到交易时段外时，定时任务跳过。也可从仓库的 Actions 页面选择 Run workflow。若只想检查数据源，可勾选 `probe_only`。
+[GitHub Actions](https://github.com/bojemi/A_GaoXiGu/actions/workflows/pages-update.yml)
 
-输入快照保存到 `data-snapshots` 分支。信号通过校验后才进入发布步骤。数据源或计算失败时，Pages 继续展示上一次发布的快照。
+## 交接状态
 
-### 手动查看当日报价
+截至 2026-12-04，已验证可只从 GitHub 下载源码和数据后复算十年结果。已用 14:30 模拟报价验证盘中逻辑，并用 2026-12-04 真实行情验证手动工作流和 Pages 发布，当次取得 100/100 只有效报价。交易时段定时配置已发布，非盘中跳过已验证，首次真实开市时段的自动增量链路及周四 14:30 的数据与发布延迟仍待核对。
 
-在 Pages 点击「前往更新数据」，再选 Run workflow。开市日北京时间 09:30 后，手动任务以运行时取得的最新有效报价重新筛选。公开页标注报价时间和覆盖数量。近 5 日均量包含当日累计成交量，不对剩余交易时间外推。财报和分红用已经披露的数据。同日行情尚不可用时保留已发布结果。
-
-盘中快照不写入已收盘的日线序列。历史回测仍按原收盘口径处理。
+[交接提示词](AI_HANDOFF.md)
