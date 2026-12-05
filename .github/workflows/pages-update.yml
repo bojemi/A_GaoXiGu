@@ -63,11 +63,11 @@ jobs:
           if git diff --cached --quiet; then exit 0; fi
           git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m "Update market inputs"
           git push origin HEAD:data-snapshots
-      - name: Commit validated Pages snapshot
+      - name: Commit validated Pages snapshot and UI
         if: inputs.probe_only != true && steps.refresh_signal.outputs.skipped != 'true'
         working-directory: public-site
         run: |
-          git add pages-snapshot.json
+          git add pages-snapshot.json index.html app.js logic.js
           if git diff --cached --quiet; then exit 0; fi
           git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m "Update public dividend snapshot"
           git push origin HEAD:gh-pages

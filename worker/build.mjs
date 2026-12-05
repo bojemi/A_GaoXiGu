@@ -7,17 +7,20 @@ const output=resolve(destination);
 const server=resolve(output,'server');
 const client=resolve(output,'client');
 mkdirSync(server,{recursive:true});
+mkdirSync(resolve(server,'worker'),{recursive:true});
+mkdirSync(resolve(server,'dist'),{recursive:true});
 mkdirSync(client,{recursive:true});
 mkdirSync(resolve(output,'.openai'),{recursive:true});
 copyFileSync('.openai/hosting.json',resolve(output,'.openai/hosting.json'));
-copyFileSync('worker/index.js',resolve(server,'index.js'));
+copyFileSync('worker/index.js',resolve(server,'worker/index.js'));
+copyFileSync('dist/logic.js',resolve(server,'dist/logic.js'));
 cpSync('drizzle',resolve(output,'drizzle'),{recursive:true});
 for (const asset of readdirSync('dist')) {
   cpSync(resolve('dist',asset),resolve(client,asset),{recursive:true});
 }
 writeFileSync(resolve(server,'wrangler.json'),JSON.stringify({
   name:'dividend-research',
-  main:'index.js',
+  main:'worker/index.js',
   compatibility_date:'2026-12-01',
   assets:{directory:'../client',binding:'ASSETS',run_worker_first:true},
 },null,2)+'\n');

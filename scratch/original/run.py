@@ -19,7 +19,7 @@ SOURCE = DATA_ROOT / 'five'
 N = 10
 # Every 5 trading days rotation: signal on DAYS[i-1], execute on DAYS[i]
 REBALANCE_DAYS = {DAYS[i]: DAYS[i - 1] for i in range(1, len(DAYS), 5)}
-THURSDAYS = REBALANCE_DAYS  # backward-compatible alias
+THURSDAYS = REBALANCE_DAYS  # Legacy name retained for callers; dates follow the trading-session cycle.
 signals = list(REBALANCE_DAYS)
 annual_signals = YEAR_ENDS[:-1]
 
@@ -102,6 +102,17 @@ def percentile_ranks(items, key_fn, asc=True):
     return out
 
 
+def stop_reason(change):
+    if change is None:
+        return None
+    value = round(change, 12)
+    if value > 0.20:
+        return '止盈'
+    if value < -0.17:
+        return '止损'
+    return None
+
+
 def evaluate(member, day, values, prepared):
     code = member['code']
     prices, shares, fin, _ = values
@@ -124,6 +135,7 @@ def evaluate(member, day, values, prepared):
         if year == fy:
             cash += amount / divisor
         divisor *= 1 + bonus
+    # Project assumption: latest available fiscal-year distributions, consistent with live selection.
     dye = 100 * cash / close if close and fy and complete else None
     checks = [
         ('科创板', code.startswith(('688', '689'))),
@@ -131,11 +143,11 @@ def evaluate(member, day, values, prepared):
         ('ST', 'ST' in member['name'].upper()),
         ('无当日行情', bar is None),
         ('近20日均量', vol is not None and vol <= 3_000_000),
-        ('股息率', dye is not None and dye <= 4.9),
-        ('PE', (pe is not None and not 0 < pe < 21) or (earnings is not None and earnings <= 0)),
+        ('股息率', dye is not None and round(dye, 12) <= 4.9),
+        ('PE', (pe is not None and (pe <= 0 or round(pe, 12) >= 21)) or (earnings is not None and earnings <= 0)),
         ('同比基数', prior is not None and prior <= 0),
-        ('扣非增长', growth is not None and growth <= 0.10),
-        ('20日涨跌', change is not None and not -0.17 < change < 0.20),
+        ('扣非增长', growth is not None and round(growth, 12) <= 0.10),
+        ('20日涨跌', change is not None and not -0.17 < round(change, 12) < 0.20),
     ]
     flags = [label for label, blocked in checks if blocked]
     missing = [
@@ -169,6 +181,7 @@ def candidates(day, members, raw, factors):
     rows = [evaluate(member, day, raw[member['code']], factors[member['code']]) for member in members]
     eligible = [r for r in rows if r['eligible']]
     if eligible:
+        # Project research proxy. The original ranking formula and weights are unpublished.
         r_yield = percentile_ranks(eligible, lambda r: r['yield_pct'], asc=True)
         r_pe = percentile_ranks(eligible, lambda r: r['pe'], asc=True)
         r_cap = percentile_ranks(eligible, lambda r: r['mkt_cap_yi'], asc=True)
@@ -260,9 +273,14 @@ class RotationPortfolio(Portfolio):
             self.payments(day)
             if day in rankings:
                 source, selected = rankings[day]
+                unfilled_sales = {
+                    code: order for code, order in self.orders.items()
+                    if order.target == 0 and self.qty(code)
+                }
                 self.build_order(day, selected, self.cash + self.equity(day))
                 for order in self.orders.values():
                     order.signal = source
+                self.orders.update(unfilled_sales)
             if self.orders:
                 self.execute(day)
             self.capture(day)
@@ -274,9 +292,10 @@ class RotationPortfolio(Portfolio):
             for code in {c for c, lots in self.positions.items() if lots} | set(self.orders):
                 change = metrics[code][0].get(day, (None, None, None))[1]
                 pending = self.orders.get(code)
-                if change is not None and (change > 0.20 or change < -0.17) and (not pending or pending.target > 0):
+                reason = stop_reason(change)
+                if reason and (not pending or pending.target > 0):
                     self.orders[code] = Order(day, 0.0)
-                    self.stop_exits.append((day, code, change, '止盈' if change > 0.20 else '止损'))
+                    self.stop_exits.append((day, code, change, reason))
         self.liq_fee, self.liq_tax = self.terminal(END)
         return self
 

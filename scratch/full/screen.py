@@ -1,3 +1,8 @@
+"""Research experiment for screenshot fitting, with daily volume and trailing-12-month dividends.
+
+The main backtest imports the data-loading and financial helpers only.
+"""
+
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass

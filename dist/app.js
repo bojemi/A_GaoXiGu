@@ -8,6 +8,7 @@ import {
   inferMarket,
   TARGET_WEIGHT,
   HOLDING_COUNT,
+  rebalancePlan,
 } from './logic.js';
 
 const q = (sel) => document.querySelector(sel);
@@ -246,6 +247,11 @@ function renderTable() {
 
 function updateHeaderStatus() {
   const pill = q('#update-time-pill');
+  const rotation = q('#rotation-status');
+  const schedule = live?.schedule;
+  rotation.textContent = schedule?.lastRebalanceDate
+    ? `最近一轮 ${schedule.lastRebalanceDate} · ${schedule.isRebalanceDay ? '报价为调仓日 · ' : ''}下一轮 ${schedule.nextRebalanceDate ?? '待交易日历确认'}`
+    : '调仓日期待最新快照确认';
   if (!live) {
     pill.textContent = '数据更新时间：本地回测快照';
     return;
@@ -276,17 +282,24 @@ function renderRebalance(event) {
     localStorage.setItem('gx_capital', q('#capital-input').value);
   } catch { /* ignore */ }
 
-  const { winners } = buildDiagnosticRows(currentStocks(), 'fit');
+  const stocks = currentStocks();
+  const { winners } = buildDiagnosticRows(stocks, 'fit');
   const directory = buildDirectory();
   const held = parseHoldings(inputText, directory);
-
   const heldCodes = new Set(held.map((h) => h.code).filter(Boolean));
-  const heldNames = new Set(held.map((h) => h.name));
-  const targetCodes = new Set(winners.map((w) => w.code));
-
-  const swapIn = winners.filter((w) => !heldCodes.has(w.code) && !heldNames.has(w.name));
-  const kept = winners.filter((w) => heldCodes.has(w.code) || heldNames.has(w.name));
-  const swapOut = held.filter((h) => (h.code ? !targetCodes.has(h.code) : !winners.some((w) => w.name === h.name)));
+  const isRebalanceDay = live?.schedule?.isRebalanceDay === true;
+  let pendingSales = [];
+  try {
+    pendingSales = JSON.parse(localStorage.getItem('gx_pending_sales')) ?? [];
+  } catch { /* ignore */ }
+  const { buys: swapIn, sales: swapOut, kept, alerts, deferredSales } = rebalancePlan(
+    held, winners, live ? stocks : [], isRebalanceDay, pendingSales
+  );
+  if (live) {
+    try {
+      localStorage.setItem('gx_pending_sales', JSON.stringify(deferredSales));
+    } catch { /* ignore */ }
+  }
 
   q('#swap-in-text').textContent = swapIn.length ? swapIn.map(formatStockTag).join('、') : '无';
   q('#swap-out-text').textContent = swapOut.length ? swapOut.map(formatStockTag).join('、') : '无';
@@ -298,24 +311,10 @@ function renderRebalance(event) {
     keepLine.hidden = true;
   }
 
-  // Real-trading alerts: limit-up/limit-down & 20-day stop-profit/stop-loss
-  const alerts = [];
-  const liveByCode = new Map(currentStocks().map((s) => [s.code, s]));
-  for (const s of swapOut) {
-    const cur = s.code ? liveByCode.get(s.code) : null;
-    if (cur?.limitUp) alerts.push(`【涨停不卖】${formatStockTag(cur)} 当前涨停，按规则开板再卖。`);
-    if (cur && Number.isFinite(cur.change)) {
-      if (cur.change > 0.20) alerts.push(`【20日止盈】${formatStockTag(cur)} 近20日涨幅 ${formatPct(cur.change, true)} > +20%。`);
-      if (cur.change < -0.17) alerts.push(`【20日止损】${formatStockTag(cur)} 近20日跌幅 ${formatPct(cur.change, true)} < -17%。`);
-    }
-  }
-  for (const s of swapIn) {
-    if (s.limitDown) alerts.push(`【跌停不买】${formatStockTag(s)} 当前跌停，按规则今日放弃买入。`);
-  }
   const alertsBox = q('#rebalance-alerts');
   if (alerts.length) {
     alertsBox.hidden = false;
-    alertsBox.replaceChildren(...alerts.map((msg) => el('div', msg)));
+    alertsBox.replaceChildren(...alerts.map(({ stock, reason }) => el('div', `${formatStockTag(stock)} · ${reason}`)));
   } else {
     alertsBox.hidden = true;
   }
@@ -334,16 +333,18 @@ function renderRebalance(event) {
     let totalSpent = 0;
     for (const w of winners) {
       const tr = tb.insertRow();
-      const lots = Number.isFinite(w.price) && w.price > 0 ? Math.floor(targetAmt / w.price / 100) * 100 : 0;
+      const lots = !w.limitDown && !w.limitUp && Number.isFinite(w.price) && w.price > 0 ? Math.floor(targetAmt / w.price / 100) * 100 : 0;
       const spent = lots * (w.price || 0);
       totalSpent += spent;
       const tip = w.limitDown
         ? '跌停不买'
         : w.limitUp
-          ? '涨停慎追'
-          : heldCodes.has(w.code)
-            ? '保留 · 核对仓位'
-            : '新调入';
+          ? '涨停暂缓买入'
+          : !isRebalanceDay && !heldCodes.has(w.code)
+            ? '非调仓日候选'
+            : heldCodes.has(w.code)
+              ? '保留 · 核对仓位'
+              : '新调入';
       tr.append(
         el('td', formatStockTag(w)),
         el('td', formatNum(w.price)),
@@ -358,7 +359,7 @@ function renderRebalance(event) {
     const cashPct = (cashLeft / capital) * 100;
     const summary = el(
       'p',
-      `当前入选 ${winners.length} / ${HOLDING_COUNT} 只 · 预计买入 ¥${formatNum(totalSpent)} · 预计留现 ¥${formatNum(cashLeft)}（占比 ${formatNum(cashPct, 1)}%）`,
+      `候选仓位试算 · 入选 ${winners.length} / ${HOLDING_COUNT} 只 · 预计持仓 ¥${formatNum(totalSpent)} · 预计留现 ¥${formatNum(cashLeft)}（占比 ${formatNum(cashPct, 1)}%）`,
       'allocation-summary'
     );
     allocBox.replaceChildren(table, summary);

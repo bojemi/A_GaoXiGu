@@ -2,8 +2,11 @@ import {
   shiftDate,
   rankCandidates,
   scheduleFor,
+  returnWithinRange,
+  thresholdValue,
   stepDays,
   FIRST_BAR,
+  INITIAL_REBALANCE_DATE,
   TARGET_WEIGHT,
   MIN_AVG_VOL_20,
   isStarStock,
@@ -268,11 +271,6 @@ function adjustedSeries(bars, events) {
   return { adjusted, refs };
 }
 
-function changes20(bars, events) {
-  const { adjusted } = adjustedSeries(bars, events);
-  return bars.map((_, i) => (i >= 20 ? adjusted[i] / adjusted[i - 20] - 1 : null));
-}
-
 async function limited(items, count, work, onTick) {
   const out = new Array(items.length);
   let next = 0,
@@ -292,13 +290,12 @@ async function limited(items, count, work, onTick) {
   return out;
 }
 
-async function getMarketDates(cutoff, today) {
-  const { days, source } = await request('./api/market/calendar/' + today, 'json', 'A 股交易日历', 11000);
-  const start = [FIRST_BAR, stepDays(cutoff, -25)].sort().at(-1);
-  const dated = days.filter((day) => day >= start);
-  const schedule = scheduleFor(dated, cutoff, today);
+async function getMarketDates(cutoff, today, anchor) {
+  const { days, source } = await request('./api/market/calendar/' + today + '?from=' + anchor, 'json', 'A 股交易日历', 11000);
+  const schedule = scheduleFor(days, cutoff, anchor);
   if (!schedule || schedule.asOf < stepDays(cutoff, -12)) throw new Error('无法确认最近的交易日及调仓日');
-  return { schedule, marketDays: dated.filter((day) => day <= cutoff), calendarSource: source };
+  const start = [FIRST_BAR, stepDays(cutoff, -25)].sort().at(-1);
+  return { schedule, marketDays: days.filter((day) => day >= start && day <= cutoff), calendarSource: source };
 }
 
 function poolCache(readonlyPool) {
@@ -423,6 +420,7 @@ function reportedFinancials(fin) {
 }
 
 function getYield(events, close, year, through) {
+  // Project assumption: use the latest available fiscal year, with implemented distributions through the signal date.
   let amount = 0,
     split = 1;
   for (const e of [...(events?.values() ?? [])].sort((a, b) => b.ex.localeCompare(a.ex))) {
@@ -463,9 +461,10 @@ export function getTradeMetrics(member, date, tick, events, shares, daily, indus
   if (isStarStock(member.code)) return { ...member, name, industry, reason: '科创板', passed: false };
   if (isBeijingStock(member.code, member.market)) return { ...member, name, industry, reason: '北交所', passed: false };
   if (/ST/i.test(name)) return { ...member, name, industry, reason: 'ST', passed: false };
-  const bars = daily.filter((row) => row.day <= date);
+  const bars = daily.filter((row) => row.day <= date && row.close > 0 && row.volume > 0);
   const last = bars.at(-1);
   if (last?.day !== date) return { ...member, name, industry, reason: '信号日无成交', passed: false };
+  // Project assumption: mean of 20 valid bars, including cumulative volume on the intraday bar.
   const avgDailyVol20 =
     bars.length >= 20 ? bars.slice(-20).reduce((sum, row) => sum + Number(row.volume), 0) / 20 : null;
   const price = Number(last.close);
@@ -488,7 +487,7 @@ export function getTradeMetrics(member, date, tick, events, shares, daily, indus
   const tickStaticPE = numeric(tick?.[52]);
   const reasons = [];
   if (avgDailyVol20 != null && avgDailyVol20 <= MIN_AVG_VOL_20) reasons.push('近20日均量');
-  if (change != null && !(change > -0.17 && change < 0.20)) reasons.push('20 日涨跌');
+  if (change != null && !returnWithinRange(change)) reasons.push('20 日涨跌');
   const ready = change != null && cap > 0 && avgDailyVol20 > 0;
   if (!ready) reasons.push('行情指标不全');
   return {
@@ -521,11 +520,11 @@ export function addFinance(stock, finance, events, date) {
   const staticPE = annualNet ? (cleanStock.cap * 1e8) / annualNet : tickStaticPE ?? null;
   const reasons = [...cleanStock.reasons];
   if (growth == null) reasons.push(base != null && base <= 0 ? '扣非同比基数' : '扣非同比数据缺失');
-  else if (growth <= 0.10) reasons.push('单季扣非同比');
+  else if (thresholdValue(growth) <= 0.10) reasons.push('单季扣非同比');
   if (pe == null) reasons.push('市盈率数据缺失');
-  else if (!(pe > 0 && pe < 21)) reasons.push('市盈率');
+  else if (!(pe > 0 && thresholdValue(pe) < 21)) reasons.push('市盈率');
   if (divYield == null) reasons.push('财年股息率数据缺失');
-  else if (divYield <= 4.9) reasons.push('股息率');
+  else if (thresholdValue(divYield) <= 4.9) reasons.push('股息率');
   return {
     ...cleanStock,
     pe,
@@ -536,24 +535,6 @@ export function addFinance(stock, finance, events, date) {
     reason: reasons.join(' · '),
     passed: reasons.length === 0,
   };
-}
-
-function riskExits(stocks, schedule, daily, dividends) {
-  if (schedule.provisional) return [];
-  const { winners } = rankCandidates(stocks, 'fit');
-  return winners.flatMap((stock) => {
-    const bars = daily.get(stock.code);
-    if (!bars?.length) return [];
-    const changes = changes20(bars, dividends.get(stock.code));
-    for (let i = 20; i < bars.length; i++) {
-      if (bars[i].day < schedule.tradeDate) continue;
-      const change = changes[i];
-      if (change > 0.20 || change < -0.17) {
-        return [{ code: stock.code, date: bars[i].day, change, reason: change > 0.20 ? '止盈' : '止损' }];
-      }
-    }
-    return [];
-  });
 }
 
 function shareObservation(tick, record) {
@@ -606,10 +587,12 @@ async function datedChanges(pool, prior, through, watermark, fetchChanges) {
 
 export async function latestSignal(progress = () => {}, now = new Date()) {
   const { cutoff, today } = currentCutoff(now);
-  const { schedule, marketDays, calendarSource } = await getMarketDates(cutoff, today);
+  const base = (await latestBaseline(cutoff))?.inputs;
+  const anchor = base?.lastRebalanceDate ?? INITIAL_REBALANCE_DATE;
+  const { schedule, marketDays, calendarSource } = await getMarketDates(cutoff, today, anchor);
   const { asOf } = schedule;
   const date = asOf;
-  const base = (await latestBaseline(asOf))?.inputs;
+  if (base?.asOf > asOf) throw new Error('收盘交易日历早于已保存数据');
   const prior = new Map((base?.stocks ?? []).map((r) => [r.code, r]));
   let pool;
   if (base?.poolCheckedThrough === asOf) {
@@ -654,10 +637,10 @@ export async function latestSignal(progress = () => {}, now = new Date()) {
   if (problem) throw new Error(problem.error.message + '，未保存本次不完整数据');
   const priceDelta = new Map(pricePool.map((r, i) => [r.code, prices[i]]));
   const daily = new Map();
-  const distributionRows = new Map();
   const inputs = {
     schema: 2,
     asOf,
+    lastRebalanceDate: schedule.lastRebalanceDate,
     poolDate: pool.date,
     poolCheckedThrough: asOf,
     financialsThrough: asOf,
@@ -687,7 +670,6 @@ export async function latestSignal(progress = () => {}, now = new Date()) {
       (e) => [e.ex, e.year, e.amount, e.bonus].join(',')
     ).filter((e) => e.ex >= shiftDate(asOf, -36));
     const events = new Map(allDividends.map((e, i) => [i, e]));
-    distributionRows.set(r.code, events);
     const allFinance = uniqueRows(
       [...(previous?.financials ?? []), ...(finances.get(r.code)?.values() ?? [])],
       (f) => f.REPORT_DATE + '|' + f.NOTICE_DATE
@@ -726,7 +708,6 @@ export async function latestSignal(progress = () => {}, now = new Date()) {
     throw new Error(asOf + ' 的收盘行情暂未更新');
   }
   const { ranked: stocks } = rankCandidates(rawStocks, 'fit');
-  const exits = riskExits(stocks, schedule, daily, distributionRows);
   const shanghaiStamp = new Intl.DateTimeFormat('sv-SE', {
     timeZone: 'Asia/Shanghai',
     year: 'numeric',
@@ -742,12 +723,12 @@ export async function latestSignal(progress = () => {}, now = new Date()) {
   return {
     signal: {
       date,
-      tradeDate: schedule.tradeDate,
+      tradeDate: schedule.nextRebalanceDate,
       poolDate: pool.date,
       poolProxy: pool.date !== date,
       stocks,
       schedule,
-      exits,
+      exits: [],
       addedBars: inputs.addedBars,
       mode: 'close-daily',
       quoteTime: shanghaiStamp,
@@ -766,9 +747,13 @@ export async function intradaySignal(closed, now = new Date()) {
     minute: '2-digit',
     hourCycle: 'h23',
   }).format(now);
-  const { days } = await request('./api/market/calendar/' + today, 'json', 'A 股交易日历', 11000);
-  if (!days.includes(today) || hhmm < '09:30') return closed.signal;
+  if (hhmm < '09:30' || today <= closed.inputs.asOf) return closed.signal;
   const inputs = closed.inputs;
+  const anchor = inputs.lastRebalanceDate ?? INITIAL_REBALANCE_DATE;
+  const { days } = await request('./api/market/calendar/' + today + '?from=' + anchor, 'json', 'A 股交易日历', 11000);
+  if (!days.includes(today)) return closed.signal;
+  const schedule = scheduleFor(days, inputs.asOf, anchor, today);
+  if (!schedule) throw new Error('无法确认盘中调仓日');
   const pool = inputs.stocks;
   const missingIndustryPool = pool.filter((r) => !r.industry);
   const [quotes, dividends, finances, shares, fetchedIndustries, fallbackIndustries] = await Promise.all([
@@ -819,17 +804,16 @@ export async function intradaySignal(closed, now = new Date()) {
   if (!stamps.length) throw new Error('没有取得有效的当日报价，保留上次发布的信号');
   stamps.sort();
   const { ranked: stocks } = rankCandidates(rawStocks, 'fit');
-  const nextThursday = days.find((day) => day >= today && new Date(day + 'T00:00:00Z').getUTCDay() === 4);
   return {
     ...closed.signal,
     stocks,
-    tradeDate: nextThursday ?? null,
+    tradeDate: schedule.nextRebalanceDate,
     date: today,
     exits: [],
     mode: hhmm >= '15:00' ? 'close-quote' : 'manual-quote',
     quoteTime: stamps.at(-1),
     quoteCount: stamps.length,
-    schedule: { ...closed.signal.schedule, asOf: today },
+    schedule,
   };
 }
 
