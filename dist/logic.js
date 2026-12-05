@@ -16,6 +16,8 @@ export const HOLDING_COUNT = 10;
 export const TARGET_WEIGHT = 1 / HOLDING_COUNT;
 export const MIN_AVG_VOL_20 = 3_000_000;
 export const FIRST_BAR = '2026-11-24';
+export const INITIAL_REBALANCE_DATE = '2026-12-03';
+export const ROTATION_SESSIONS = 5;
 
 export const isStarStock = (code) => /^(688|689)/.test(String(code ?? ''));
 export const isBeijingStock = (code, market) =>
@@ -39,26 +41,88 @@ export function stepDays(day, n) {
   return new Date(Date.parse(day + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
 }
 
-const REBALANCE_WEEKDAY = 4;
-const weekday = (date) => new Date(date + 'T00:00:00Z').getUTCDay();
+// The cutoff covers completed daily bars. An observed quote does not close a session.
+export function scheduleFor(days, cutoff, anchor = INITIAL_REBALANCE_DATE, observedDate) {
+  const dates = [...new Set(days)].sort();
+  const closeIndex = dates.findLastIndex((date) => date <= cutoff);
+  const anchorIndex = dates.indexOf(anchor);
+  if (anchorIndex < 0 || closeIndex < anchorIndex) return null;
+  const lastIndex = anchorIndex + Math.floor((closeIndex - anchorIndex) / ROTATION_SESSIONS) * ROTATION_SESSIONS;
+  const lastRebalanceDate = dates[lastIndex];
+  const nextRebalanceDate = dates[lastIndex + ROTATION_SESSIONS] ?? null;
+  const asOf = observedDate ?? dates[closeIndex];
+  if (!dates.includes(asOf) || asOf < dates[closeIndex] || asOf > (dates[closeIndex + 1] ?? dates[closeIndex])) return null;
+  return {
+    asOf,
+    lastRebalanceDate,
+    nextRebalanceDate,
+    isRebalanceDay: Boolean(observedDate && asOf === nextRebalanceDate),
+  };
+}
 
-export function scheduleFor(days, cutoff, today) {
-  const dates = [...new Set(days)].filter((d) => d <= cutoff).sort();
-  const asOf = dates.at(-1);
-  if (!asOf) return null;
-  const tomorrow = stepDays(cutoff, 1);
-  if (
-    weekday(tomorrow) === REBALANCE_WEEKDAY &&
-    days.includes(tomorrow) &&
-    today >= cutoff &&
-    today <= tomorrow &&
-    asOf >= stepDays(cutoff, -5)
-  ) {
-    return { tradeDate: tomorrow, signalDate: asOf, asOf, provisional: true };
+// Ignore floating-point noise at a threshold while retaining the original metric for display and ranking.
+export const thresholdValue = (value) => Math.round(value * 1e12) / 1e12;
+
+export function returnWithinRange(change) {
+  const value = thresholdValue(change);
+  return value > -0.17 && value < 0.20;
+}
+
+export function stopReason(change) {
+  const value = thresholdValue(change);
+  if (value > 0.20) return '止盈';
+  if (value < -0.17) return '止损';
+  return null;
+}
+
+export function rebalancePlan(held, winners, stocks, isRebalanceDay, pendingSales = [], pendingBuys = []) {
+  const matches = (holding, stock) => holding.code ? holding.code === stock.code : holding.name === stock.name;
+  const current = new Map(stocks.map((stock) => [stock.code, stock]));
+  const sales = [];
+  const kept = [];
+  const alerts = [];
+  const deferredSales = [];
+  for (const holding of held) {
+    const quote = holding.code ? current.get(holding.code) : stocks.find((stock) => stock.name === holding.name);
+    const stop = stopReason(quote?.change);
+    const key = holding.code ?? holding.name;
+    const queued = pendingSales.includes(key);
+    if (!stop && !queued && (!isRebalanceDay || winners.some((stock) => matches(holding, stock)))) {
+      kept.push(holding);
+      continue;
+    }
+    if (stop) alerts.push({ stock: quote, reason: stop });
+    deferredSales.push(key);
+    if (quote?.limitUp || quote?.limitDown || !(quote?.price > 0) || !Number.isFinite(quote.price)) {
+      alerts.push({
+        stock: quote ?? holding,
+        reason: quote?.limitUp ? '涨停不卖，开板再卖' : quote?.limitDown ? '跌停，暂缓卖出' : '无有效行情，核对后再卖',
+      });
+      kept.push(holding);
+    } else {
+      sales.push(quote);
+    }
   }
-  const index = dates.findLastIndex((date) => weekday(date) === REBALANCE_WEEKDAY);
-  if (index < 1) return { tradeDate: asOf, signalDate: asOf, asOf, provisional: false };
-  return { tradeDate: dates[index], signalDate: dates[index - 1], asOf, provisional: false };
+  const buys = [];
+  const deferredBuys = [];
+  const buyTargets = isRebalanceDay ? winners : pendingBuys.map((code) => current.get(code) ?? { code });
+  for (const stock of buyTargets) {
+    if (held.some((holding) => matches(holding, stock)) || stopReason(stock.change)) continue;
+    if (stock.limitDown) {
+      alerts.push({ stock, reason: '跌停不买' });
+      continue;
+    }
+    if (stock.limitUp || !(stock.price > 0) || !Number.isFinite(stock.price)) {
+      deferredBuys.push(stock.code);
+      alerts.push({ stock, reason: stock.limitUp ? '涨停暂缓买入' : '无有效行情，暂缓买入' });
+    } else if (kept.length + buys.length < HOLDING_COUNT) {
+      buys.push(stock);
+      if (!isRebalanceDay) deferredBuys.push(stock.code);
+    } else if (!isRebalanceDay) {
+      deferredBuys.push(stock.code);
+    }
+  }
+  return { sales, buys, kept, alerts, deferredSales, deferredBuys };
 }
 
 /**
@@ -84,7 +148,7 @@ export function percentileRanks(items, getter, asc = true) {
 }
 
 /**
- * 1:1 4-factor percentile ranking:
+ * Project research proxy. The source weights and complete formula are unpublished.
  * 35% dividend_rate_rank (asc) + 30% pe_ttm_rank (asc) + 25% cap_rank (asc) + 10% price_rank (desc)
  * followed by percentile rank conversion of the weighted total score (ties averaged).
  */
@@ -138,7 +202,7 @@ export function rankCandidates(rows, model = 'fit') {
 }
 
 /**
- * Build the 1:1 candidate diagnostic pool:
+ * Build the project candidate diagnostic pool:
  * - Passed stocks (sorted by 4-factor score desc)
  * - Single-factor failed stocks (passed market/liquidity/20d-return/positive-PE prefilters,
  *   failing only one of PE TTM >= 21, yield <= 4.9%, or quarterly deducted YoY <= 10%)
@@ -179,9 +243,9 @@ export function buildDiagnosticRows(rows, model = 'fit') {
     if (Number.isFinite(r.volume) && r.volume <= MIN_AVG_VOL_20) {
       preReasons.push(`近20日均量 ${formatNum(r.volume / 10000, 1)}万股 ≤ 300万股`);
     }
-    if (Number.isFinite(r.change) && !(r.change > -0.17 && r.change < 0.20)) {
+    if (Number.isFinite(r.change) && !returnWithinRange(r.change)) {
       preReasons.push(
-        r.change >= 0.20
+        thresholdValue(r.change) >= 0.20
           ? `20日涨跌幅 ${formatPct(r.change, true)} ≥ +20.00%`
           : `20日涨跌幅 ${formatPct(r.change, true)} ≤ -17.00%`
       );
@@ -191,13 +255,13 @@ export function buildDiagnosticRows(rows, model = 'fit') {
     }
 
     const coreFails = [];
-    if (Number.isFinite(r.pe) && r.pe >= 21) {
+    if (Number.isFinite(r.pe) && thresholdValue(r.pe) >= 21) {
       coreFails.push({ key: 'pe', text: `市盈率TTM ${formatNum(r.pe)} ≥ 21.00` });
     }
-    if (Number.isFinite(r.yield) && r.yield <= 4.9) {
+    if (Number.isFinite(r.yield) && thresholdValue(r.yield) <= 4.9) {
       coreFails.push({ key: 'yield', text: `股息率 ${formatNum(r.yield)}% ≤ 4.90%` });
     }
-    if (!Number.isFinite(r.growth) || r.growth <= 0.10) {
+    if (!Number.isFinite(r.growth) || thresholdValue(r.growth) <= 0.10) {
       coreFails.push({
         key: 'growth',
         text: Number.isFinite(r.growth)

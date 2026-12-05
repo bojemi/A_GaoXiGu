@@ -1,4 +1,4 @@
-import { appendFile, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, cp, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { intradaySignal, latestSignal } from '../dist/live.js';
@@ -102,6 +102,11 @@ if (mode === 'probe') {
   if (!Array.isArray(published.stocks) || published.stocks.length !== 100) {
     throw new Error('Refusing to publish an incomplete signal snapshot');
   }
+  // Keep the UI, signal schema and reviewed backtest artifacts together on the next successful update.
+  for (const asset of ['index.html', 'app.js', 'logic.js', 'data.json', 'backtest.xlsx']) {
+    await copyFile(new URL('../dist/' + asset, import.meta.url), resolve(outputPath, asset));
+  }
+  await cp(new URL('../dist/candidates/', import.meta.url), resolve(outputPath, 'candidates'), { recursive: true });
   await writeFile(snapshotPath, JSON.stringify(published));
   await writeFile(statePath, JSON.stringify(next));
   console.log(
@@ -109,6 +114,10 @@ if (mode === 'probe') {
       next.inputs.asOf +
       ' | mode=' +
       published.mode +
+      ' | last=' +
+      published.schedule.lastRebalanceDate +
+      ' | next=' +
+      (published.schedule.nextRebalanceDate ?? 'unconfirmed') +
       ' | passed=' +
       published.stocks.filter((s) => s.passed).length
   );
