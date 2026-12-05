@@ -128,14 +128,15 @@ for f in .github/workflows/*; do echo "===== $f ====="; sed -n '1,260p' "$f"; do
 
 检查所有 workflow 的 `on:` 触发条件、Pages build、`gh-pages` push、生产数据提交和发布步骤。
 
-- 如果合并到 `main` 会因 `push`、`pull_request` 或其他事件自动触发线上发布，停止合并并向用户报告。
-- 如果 workflow 仅由 schedule 或 workflow_dispatch 触发，且合并 PR 不会自动执行发布，则可继续。
+- 如果合并到 `main` 会因 `push`、`pull_request` 或其他事件立即触发线上发布，停止合并并向用户报告。
+- **特别注意：schedule 并不代表没有发布。** 当前 `pages-update.yml` 每个工作日定时执行；合并后下一次成功的 schedule 会使用 `main` 新代码，把 `index.html`、`app.js`、`logic.js`、`data.json`、`backtest.xlsx`、`candidates/` 等文件推送到 `gh-pages`，再请求 Pages 构建。这是由合并引入的延迟线上发布。
+- 用户目前授权审阅和合并 PR，但没有单独明确授权这次延迟线上发布。必须在合并前停止并向用户说明该副作用，等待用户明确同意；不得自行把合并授权解释为线上发布授权。
 - 不要手动 dispatch 工作流，不要以任何方式 push 到 `gh-pages` 或 `data-snapshots`。
 - 不要调用部署命令、Pages build API 或发布脚本。
 
 ## H. 第六步：合并 PR #1
 
-只有 B–G 全部满足才可合并。用户已明确授权合并本 PR。
+只有 B–G 全部满足才可合并。用户已授权审阅并合并本 PR，但由于合并后的下一次 schedule 会发布线上页面，必须先取得用户对该延迟发布的明确同意。没有这项同意时，保持 PR OPEN，不得合并。
 
 先确认：
 
@@ -196,7 +197,7 @@ gh pr view 1 --repo bojemi/A_GaoXiGu --json state,mergedAt,mergeCommit,url
 3. 本轮实际修改的其他文件（若有）。
 4. Node、Python、语法检查、Worker build、diff check 的逐项结果。
 5. 是否有 GitHub CI checks；若无，明确说明。
-6. 是否确认合并不会自动触发线上发布；是否确认未触发生产发布。
+6. 是否确认合并会在下一次工作日 schedule 后更新 gh-pages；是否取得用户明确发布授权；是否确认本轮未触发生产发布。
 7. `main` 当前 SHA 和工作区是否干净。
 8. 仍未解决的策略参数，尤其排名公式、因子权重、股息率窗口、成交量窗口等。
 9. 明确声明：本轮没有开展排名模型反向验证，等待用户下一步指示。

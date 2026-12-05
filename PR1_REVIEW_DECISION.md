@@ -87,9 +87,9 @@ Codex 必须逐项核验 PR 实际 diff，不能只依赖本清单：
 
 Codex 必须先检查 `.github/workflows/`、GitHub Pages 设置相关脚本及仓库触发条件：
 
-- 如果合并 PR 到 `main` 只更新源码，而不会自动触发 `gh-pages` 更新或 Pages 发布，可以在审阅通过后合并。
-- 当前已知 `pages-update.yml` 的触发器是 schedule 和 workflow_dispatch，没有 `push` 触发器；仍须重新检查最新文件和其他 workflows。
-- 如果发现合并会触发自动部署、推送 `gh-pages`、更新生产快照或执行其他线上变更，必须暂停合并并向用户报告，不能自行绕过或触发发布。
+- 合并 PR 到 `main` 本身不会立即触发发布，但必须同时评估下一次 schedule 的发布副作用（见下文）；不能只根据没有 `push` 触发器就判定安全。
+- `pages-update.yml` 虽然没有 `push` 触发器，但它每个工作日定时运行。合并后下一次成功的定时任务会使用 `main` 的新代码，并将 `index.html`、`app.js`、`logic.js`、`data.json`、`backtest.xlsx`、`candidates/` 等文件推送到 `gh-pages`，随后请求 GitHub Pages 构建。这属于**延迟发生的线上发布**，不能因为合并本身不会立即触发 workflow 就忽略。
+- 用户明确授权了审阅并合并 PR，但没有单独明确授权上述下一次定时线上发布。因此 Codex 必须在合并前暂停，向用户说明具体发布内容和时间触发方式，等待用户明确同意后才能合并。不得把“合并授权”自动扩大解释为“允许线上发布”。
 - 禁止手动 dispatch 任何生产 workflow。
 - 禁止本轮 push 到 `gh-pages` 或 `data-snapshots`。
 - 禁止修改线上生产快照、真实历史行情数据或生产配置。
@@ -107,7 +107,7 @@ Codex 必须先检查 `.github/workflows/`、GitHub Pages 设置相关脚本及�
 - Worker 构建通过。
 - `git diff --check` 通过。
 - `STRATEGY_SPEC.md`、README、AI_HANDOFF、UI 对“原始规则 / 实现假设 / 代理排名模型”的表述一致。
-- 确认合并不会自动发布线上网站。
+- 确认合并不会立即触发 workflow；同时必须识别下一次 schedule 将发生的延迟线上发布，并取得用户对该发布的明确授权。
 
 若任何条件不满足，修复 PR 分支并重新测试；若不能安全修复，保持 PR OPEN，不要合并，报告阻塞原因。
 
