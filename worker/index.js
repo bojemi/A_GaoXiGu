@@ -5,6 +5,7 @@ const dateFormat=/^\d{4}-\d{2}-\d{2}$/;
 const dateKey=(value)=>typeof value==='string' && dateFormat.test(value) &&
   Number.isFinite(Date.parse(value+'T00:00:00Z')) && new Date(value+'T00:00:00Z').toISOString().slice(0,10)===value;
 const codeKey=(value)=>typeof value==='string' && /^\d{6}$/.test(value);
+const reportDay=(value)=>typeof value==='string' && dateKey(value.slice(0,10));
 const weekday=(date)=>new Date(date+'T00:00:00Z').getUTCDay();
 const shanghaiDate=(now)=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
 function json(data,status=200,headers={}) {
@@ -21,9 +22,12 @@ export function validUpload(value,now,days,anchor=INITIAL_REBALANCE_DATE) {
         timeZone:'Asia/Shanghai',hour:'2-digit',hourCycle:'h23',
       }).format(now))<17)
       || typeof signal.poolProxy!=='boolean') return false;
-  const observedDate=signal.mode==='close-daily'?undefined:signal.date;
+  const closing=signal.mode==='close-daily';
+  if (closing ? signal.date!==inputs.asOf
+    : !['manual-quote','close-quote'].includes(signal.mode) || signal.date!==today || inputs.asOf>=signal.date) return false;
+  const observedDate=closing?undefined:signal.date;
   const expected=scheduleFor(days,inputs.asOf,anchor,observedDate);
-  if (!expected || expected.asOf!==clock.asOf || expected.lastRebalanceDate!==clock.lastRebalanceDate
+  if (!expected || expected.asOf!==signal.date || expected.asOf!==clock.asOf || expected.lastRebalanceDate!==clock.lastRebalanceDate
       || expected.lastRebalanceDate!==inputs.lastRebalanceDate || expected.nextRebalanceDate!==clock.nextRebalanceDate
       || expected.nextRebalanceDate!==signal.tradeDate || expected.isRebalanceDay!==clock.isRebalanceDay) return false;
   if (!Array.isArray(stocks) || stocks.length!==100
@@ -39,18 +43,29 @@ export function validUpload(value,now,days,anchor=INITIAL_REBALANCE_DATE) {
       || !inputs.marketDays.every((day,i)=>days.includes(day) && (!i || day>inputs.marketDays[i-1]))
       || new Set(inputs.stocks.map((r)=>r?.code)).size!==100) return false;
   return inputs.stocks.every((r)=>r && codes.has(r.code) && Array.isArray(r.daily) && r.daily.length<=70
-    && r.daily.every((row)=>Array.isArray(row) && row.length===6 && dateKey(row[0]) && row[0]<=inputs.asOf
+    && r.daily.every((row,i)=>Array.isArray(row) && row.length===6 && dateKey(row[0]) && row[0]<=inputs.asOf
+      && (!i || row[0]>r.daily[i-1][0])
       && row.slice(1).every(Number.isFinite))
     && Array.isArray(r.dividends) && r.dividends.length<=60
+    && r.dividends.every((row)=>row && dateKey(row.ex) && row.ex<=inputs.asOf
+      && typeof row.year==='string' && /^\d{4}$/.test(row.year)
+      && Number.isFinite(row.amount) && Number.isFinite(row.bonus) && row.bonus>=0)
     && Array.isArray(r.financials) && r.financials.length<=16
-    && (r.shares===null || typeof r.shares==='object'));
+    && r.financials.every((row)=>row && reportDay(row.REPORT_DATE) && reportDay(row.NOTICE_DATE)
+      && row.NOTICE_DATE.slice(0,10)<=inputs.asOf)
+    && (r.shares===null || (Number.isFinite(r.shares?.total) && r.shares.total>0
+      && (r.shares.effective==null || (dateKey(r.shares.effective) && r.shares.effective<=inputs.asOf)))))
+    && inputs.stocks.some((r)=>{
+      const last=r.daily.at(-1);
+      return last?.[0]===inputs.asOf && last[4]>0 && last[5]>0;
+    });
 }
 function storedSignal(row) {
   if (!row) return null;
   return {...JSON.parse(row.signal_json),cloudSavedAt:row.saved_at,archiveDate:row.observed_date};
 }
 async function loadLatest(db,user) {
-  return db.prepare(`SELECT observed_date,saved_at,signal_json FROM signal_snapshots
+  return db.prepare(`SELECT observed_date,saved_at,signal_json,inputs_json FROM signal_snapshots
     WHERE user_id=? ORDER BY observed_date DESC LIMIT 1`).bind(user).first();
 }
 async function readSmallJson(request) {
@@ -114,7 +129,8 @@ async function api(request,env,url) {
   }
   const previous=await loadLatest(env.DB,user);
   const anchor=storedSignal(previous)?.schedule?.lastRebalanceDate??INITIAL_REBALANCE_DATE;
-  if (!dateKey(payload?.inputs?.asOf) || payload.signal?.date<previous?.observed_date) {
+  const lastClose=previous && JSON.parse(previous.inputs_json).asOf;
+  if (!dateKey(payload?.inputs?.asOf) || payload.signal?.date<previous?.observed_date || payload.inputs.asOf<lastClose) {
     return json({error:'数据不完整或交易日校验未通过'},422);
   }
   const {days}=await calendar(shanghaiDate(started),anchor);
@@ -126,7 +142,8 @@ async function api(request,env,url) {
     VALUES (?,?,?,?,?,?)
     ON CONFLICT(user_id,observed_date) DO UPDATE SET requested_at=excluded.requested_at,
     saved_at=excluded.saved_at,signal_json=excluded.signal_json,inputs_json=excluded.inputs_json
-    WHERE excluded.requested_at >= signal_snapshots.requested_at`)
+    WHERE excluded.requested_at >= signal_snapshots.requested_at
+      AND json_extract(excluded.inputs_json,'$.asOf') >= json_extract(signal_snapshots.inputs_json,'$.asOf')`)
     .bind(user,signal.schedule.asOf,started.toISOString(),saved,JSON.stringify(signal),JSON.stringify(inputs)).run();
   return json({signal:storedSignal(await loadLatest(env.DB,user))});
 }

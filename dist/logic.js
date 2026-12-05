@@ -75,7 +75,7 @@ export function stopReason(change) {
   return null;
 }
 
-export function rebalancePlan(held, winners, stocks, isRebalanceDay, pendingSales = []) {
+export function rebalancePlan(held, winners, stocks, isRebalanceDay, pendingSales = [], pendingBuys = []) {
   const matches = (holding, stock) => holding.code ? holding.code === stock.code : holding.name === stock.name;
   const current = new Map(stocks.map((stock) => [stock.code, stock]));
   const sales = [];
@@ -93,7 +93,7 @@ export function rebalancePlan(held, winners, stocks, isRebalanceDay, pendingSale
     }
     if (stop) alerts.push({ stock: quote, reason: stop });
     deferredSales.push(key);
-    if (quote?.limitUp || quote?.limitDown || !Number.isFinite(quote?.price)) {
+    if (quote?.limitUp || quote?.limitDown || !(quote?.price > 0) || !Number.isFinite(quote.price)) {
       alerts.push({
         stock: quote ?? holding,
         reason: quote?.limitUp ? '涨停不卖，开板再卖' : quote?.limitDown ? '跌停，暂缓卖出' : '无有效行情，核对后再卖',
@@ -104,14 +104,25 @@ export function rebalancePlan(held, winners, stocks, isRebalanceDay, pendingSale
     }
   }
   const buys = [];
-  if (isRebalanceDay) {
-    for (const stock of winners.filter((stock) => !held.some((holding) => matches(holding, stock)))) {
-      if (stock.limitDown) alerts.push({ stock, reason: '跌停不买' });
-      else if (stock.limitUp) alerts.push({ stock, reason: '涨停暂缓买入' });
-      else if (kept.length + buys.length < HOLDING_COUNT) buys.push(stock);
+  const deferredBuys = [];
+  const buyTargets = isRebalanceDay ? winners : pendingBuys.map((code) => current.get(code) ?? { code });
+  for (const stock of buyTargets) {
+    if (held.some((holding) => matches(holding, stock)) || stopReason(stock.change)) continue;
+    if (stock.limitDown) {
+      alerts.push({ stock, reason: '跌停不买' });
+      continue;
+    }
+    if (stock.limitUp || !(stock.price > 0) || !Number.isFinite(stock.price)) {
+      deferredBuys.push(stock.code);
+      alerts.push({ stock, reason: stock.limitUp ? '涨停暂缓买入' : '无有效行情，暂缓买入' });
+    } else if (kept.length + buys.length < HOLDING_COUNT) {
+      buys.push(stock);
+      if (!isRebalanceDay) deferredBuys.push(stock.code);
+    } else if (!isRebalanceDay) {
+      deferredBuys.push(stock.code);
     }
   }
-  return { sales, buys, kept, alerts, deferredSales };
+  return { sales, buys, kept, alerts, deferredSales, deferredBuys };
 }
 
 /**

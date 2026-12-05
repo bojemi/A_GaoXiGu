@@ -270,7 +270,7 @@ function updateHeaderStatus() {
 
 function formatStockTag(s) {
   const suffix = formatCodeSuffix(s.code, s.market);
-  return suffix ? `${s.name}(${suffix})` : s.name;
+  return s.name && suffix ? `${s.name}(${suffix})` : s.name || suffix;
 }
 
 function renderRebalance(event) {
@@ -287,17 +287,25 @@ function renderRebalance(event) {
   const directory = buildDirectory();
   const held = parseHoldings(inputText, directory);
   const heldCodes = new Set(held.map((h) => h.code).filter(Boolean));
-  const isRebalanceDay = live?.schedule?.isRebalanceDay === true;
+  const signalDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short' }).format(new Date());
+  const isCurrent = live?.date === signalDay;
+  const isRebalanceDay = isCurrent && live.schedule?.isRebalanceDay === true;
+  const cycle = isRebalanceDay ? live.schedule.nextRebalanceDate : live?.schedule?.lastRebalanceDate;
   let pendingSales = [];
+  let pendingBuys = [];
   try {
-    pendingSales = JSON.parse(localStorage.getItem('gx_pending_sales')) ?? [];
+    const sales = JSON.parse(localStorage.getItem('gx_pending_sales'));
+    const buys = JSON.parse(localStorage.getItem('gx_pending_buys'));
+    if (Array.isArray(sales)) pendingSales = sales;
+    if (cycle && buys?.cycle === cycle && Array.isArray(buys.codes)) pendingBuys = buys.codes;
   } catch { /* ignore */ }
-  const { buys: swapIn, sales: swapOut, kept, alerts, deferredSales } = rebalancePlan(
-    held, winners, live ? stocks : [], isRebalanceDay, pendingSales
+  const { buys: swapIn, sales: swapOut, kept, alerts, deferredSales, deferredBuys } = rebalancePlan(
+    held, winners, isCurrent ? stocks : [], isRebalanceDay, isCurrent ? pendingSales : [], isCurrent ? pendingBuys : []
   );
-  if (live) {
+  if (isCurrent) {
     try {
       localStorage.setItem('gx_pending_sales', JSON.stringify(deferredSales));
+      localStorage.setItem('gx_pending_buys', JSON.stringify({ cycle, codes: deferredBuys }));
     } catch { /* ignore */ }
   }
 
@@ -340,11 +348,11 @@ function renderRebalance(event) {
         ? '跌停不买'
         : w.limitUp
           ? '涨停暂缓买入'
-          : !isRebalanceDay && !heldCodes.has(w.code)
-            ? '非调仓日候选'
+          : swapIn.some((stock) => stock.code === w.code)
+            ? '新调入'
             : heldCodes.has(w.code)
               ? '保留 · 核对仓位'
-              : '新调入';
+              : isRebalanceDay ? '候选 · 暂无可用仓位' : '非调仓日候选';
       tr.append(
         el('td', formatStockTag(w)),
         el('td', formatNum(w.price)),
@@ -396,7 +404,7 @@ function drawSvgChart() {
   if (!db?.daily?.length) return;
   const svg = q('#nav-svg');
   const startDate = chartRange === '2021' ? '2021-01-01' : db.daily[0][0];
-  const rows = db.daily.filter((r) => r[0] >= startDate);
+  const rows = db.daily.filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(r[0]) && r[0] >= startDate);
   if (rows.length < 2) return;
 
   const baseMain = rows[0][1];

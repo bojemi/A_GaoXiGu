@@ -50,12 +50,13 @@ test('exchange calendar skips National Day closures and makeup days, and upload 
   const stocks = repoFixture.inputs.stocks.map(({ code, name }) => ({ code, name, passed: false }));
   const inputs = {
     schema: 2, asOf: cutoff, lastRebalanceDate: anchor, marketDays: days.filter((day) => day <= cutoff),
-    stocks: stocks.map(({ code }) => ({ code, daily: [], dividends: [], financials: [], shares: null })),
+    stocks: stocks.map(({ code }) => ({ code, daily: [[cutoff, 10, 10, 10, 10, 100]], dividends: [], financials: [], shares: null })),
   };
-  const signal = { date, tradeDate: date, poolDate: date, schedule, stocks, exits: [], poolProxy: false };
+  const signal = { date, tradeDate: date, poolDate: date, schedule, stocks, exits: [], poolProxy: false, mode: 'manual-quote' };
   const now = new Date('2026-10-12T14:30:00+08:00');
   assert.equal(validUpload({ signal, inputs }, now, days, anchor), true);
   assert.equal(validUpload({ signal: { ...signal, tradeDate: '2026-10-15' }, inputs }, now, days, anchor), false);
+  assert.equal(validUpload({ signal: { ...signal, mode: 'unrecognized' }, inputs }, now, days, anchor), false);
   assert.equal(validUpload({ signal, inputs: { ...inputs, lastRebalanceDate: date } }, now, days, anchor), false);
 });
 
@@ -73,7 +74,7 @@ test('completed close on a rebalance date advances the anchor but is not an acti
     asOf: date,
     lastRebalanceDate: date,
     marketDays: days.filter((day) => day <= date),
-    stocks: repoFixture.inputs.stocks.map(({ code }) => ({ code, daily: [], dividends: [], financials: [], shares: null })),
+    stocks: repoFixture.inputs.stocks.map(({ code }) => ({ code, daily: [[date, 10, 10, 10, 10, 100]], dividends: [], financials: [], shares: null })),
   };
   const signal = {
     ...repoFixture.signal,
@@ -87,6 +88,8 @@ test('completed close on a rebalance date advances the anchor but is not an acti
   };
   const now = new Date('2026-10-12T18:45:00+08:00');
   assert.equal(validUpload({ signal, inputs }, now, days, anchor), true);
+  assert.equal(validUpload({ signal: { ...signal, date: '2026-10-09' }, inputs }, now, days, anchor), false);
+  assert.equal(validUpload({ signal, inputs: { ...inputs, stocks: inputs.stocks.map((row) => ({ ...row, daily: [] })) } }, now, days, anchor), false);
 });
 
 test('latestSignal migrates the real December 4 inputs without changing the six-stock sample', async (t) => {
@@ -168,19 +171,24 @@ test('keeps holdings mid-cycle, applies strict stop limits and retries a blocked
   const blockedBuy = stock(4, { limitDown: true });
   const buy = stock(5);
   const out = stock(6);
+  const cappedBuy = stock(7, { limitUp: true });
   const held = [capped, dropped, retained, out];
-  const winners = [retained, blockedBuy, buy];
-  const stocks = [...held, blockedBuy, buy];
+  const winners = [retained, blockedBuy, buy, cappedBuy];
+  const stocks = [...held, blockedBuy, buy, cappedBuy];
   const offCycle = rebalancePlan(held, winners, stocks, false);
   assert.deepEqual(offCycle.sales, [dropped]);
   assert.deepEqual(offCycle.buys, []);
   const rotation = rebalancePlan(held, winners, stocks, true);
   assert.deepEqual(rotation.sales, [dropped, out]);
   assert.deepEqual(rotation.buys, [buy]);
+  assert.deepEqual(rotation.deferredBuys, [cappedBuy.code]);
   assert.deepEqual(rotation.kept, [capped, retained]);
   assert(rotation.alerts.some(({ reason }) => reason === '跌停不买'));
 
   const open = { ...capped, limitUp: false, change: 0.15 };
-  const later = rebalancePlan([capped, retained], winners, [open, retained], false, rotation.deferredSales);
+  const openBuy = { ...cappedBuy, limitUp: false };
+  const later = rebalancePlan([capped, retained], winners, [open, retained, openBuy], false,
+    rotation.deferredSales, rotation.deferredBuys);
   assert.deepEqual(later.sales, [open]);
+  assert.deepEqual(later.buys, [openBuy]);
 });
