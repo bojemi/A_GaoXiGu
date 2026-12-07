@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="高股息轮动策略：每 5 个交易日轮动，等权持仓前 10 只（每只 10%），近 20 日均量过滤，四因子分位评分，盘中自动更新与十年独立回测。">
+  <meta name="description" content="高股息轮动策略：每 5 个交易日轮动，等权持仓前 10 只（每只 10%），近 20 日均量过滤，项目代理评分，盘中自动更新与十年独立回测。">
   <meta name="theme-color" content="#2563eb">
   <meta name="robots" content="noindex">
-  <title>123</title>
+  <title>高股息轮动策略 · A 股高股息选股与调仓</title>
   <link rel="stylesheet" href="./style.css">
   <script type="module" src="./app.js"></script>
 </head>
@@ -40,6 +40,9 @@
     </div>
   </header>
 
+  <p id="rotation-status" role="status">调仓日期加载中…</p>
+  <p>候选排名采用项目代理评分，原站具体权重未公开。</p>
+
   <!-- 展开候选态专属浅橙色提示条 -->
   <div id="diagnostic-notice" class="diagnostic-notice" hidden>
     <svg class="notice-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.4"/><path d="M8 4.8v4M8 11h.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
@@ -57,7 +60,7 @@
             <th scope="col" class="col-left col-code">代码</th>
             <th scope="col" class="col-center col-diag" hidden>状态</th>
             <th scope="col" class="col-left col-diag col-reason" hidden>未入选原因</th>
-            <th scope="col" class="col-center">评分</th>
+            <th scope="col" class="col-center">代理评分</th>
             <th scope="col" class="col-num">现价</th>
             <th scope="col" class="col-num"><button type="button" class="sort-btn" data-sort="dayChange">涨跌幅<span class="sort-arrows" aria-hidden="true">⇅</span></button></th>
             <th scope="col" class="col-num"><button type="button" class="sort-btn" data-sort="change">20日涨跌幅<span class="sort-arrows" aria-hidden="true">⇅</span></button></th>
@@ -82,7 +85,7 @@
       <div class="intro-title-row">
         <span class="dollar-badge" aria-hidden="true">$</span>
         <div>
-          <h1>123</h1>
+          <h1>高股息轮动策略</h1>
           <div class="intro-tags">
             <span class="tag-pill">高股息</span>
             <span class="tag-pill">价值投资</span>
@@ -178,12 +181,12 @@
             <div class="bt-card ref-card">
               <div class="bt-card-head">
                 <span class="bt-badge blue">原站果仁回测</span>
-                <span class="bt-period">2021/01 – 2026/12</span>
+                <span class="bt-period">2021/01/04 – 2026/12/01</span>
               </div>
               <div class="bt-metrics">
                 <div><small>年化收益</small><strong class="text-up">21.33%</strong></div>
                 <div><small>最大回撤</small><strong class="text-down">-14.20%</strong></div>
-                <div><small>回撤谷底</small><strong>2024/09/12</strong></div>
+                <div><small>累计收益</small><strong class="text-up">+213.52%</strong></div>
               </div>
             </div>
             <div class="bt-card ref-card">
@@ -193,14 +196,14 @@
               </div>
               <div class="bt-metrics">
                 <div><small>累计收益</small><strong class="text-up">+22.58%</strong></div>
-                <div><small>仓位口径</small><strong>前 10 只 × 10%</strong></div>
+                <div><small>年化收益</small><strong class="text-up">约 8.8%</strong></div>
                 <div><small>轮动周期</small><strong>每 5 个交易日</strong></div>
               </div>
             </div>
           </div>
 
-          <!-- 下排：本地 1:1 新规则独立复算对照 -->
-          <div class="bt-section-label">本地 1:1 规则独立复算（5 交易日轮动 · 前 10 只×10% · 20 日均量 · 计股息税/交易费/滑点）</div>
+          <!-- 下排：本地独立复算 -->
+          <div class="bt-section-label">已存本地回测（项目代理模型 · 5 交易日轮动 · 每只 10% · 计股息税、交易费及滑点）</div>
           <div class="bt-grid local-grid">
             <div class="bt-card">
               <div class="bt-card-head">
@@ -261,9 +264,9 @@
         </div>
         <div class="module-body">
           <ul class="notes-list">
-            <li><strong>股票池排除项：</strong>取沪深市场中证红利（000922）成分股，剔除 ST / *ST、科创板（688/689）、北交所（bj / 92 / 8 / 43）以及当日停牌或无有效成交的标的。</li>
-            <li><strong>5 大核心选股阈值：</strong>近 20 个交易日日均成交量 &gt; 300 万股；最近完整财年现金股息率 &gt; 4.9%；0 &lt; 市盈率 TTM &lt; 21；单季扣非净利润同比增长率 &gt; 10%（且上年同期扣非基数 &gt; 0）；20 日前复权涨跌幅介于 -17% 与 +20% 之间。</li>
-            <li><strong>四因子综合评分：</strong>在当期通过筛选的 M 只股票内，分别计算 <code>35% 股息率（升序）+ 30% 市盈率TTM（升序）+ 25% 总市值（升序）+ 10% 现价（降序）</code> 的分位排名加权和，再按百分位名次换算综合评分（并列取平均名次），取前 10 只等权持有。</li>
+            <li><strong>原始股票池与阈值。</strong>中证红利（000922）成分股，剔除 ST / *ST、科创板和当日停牌或无有效成交的股票。股息率 &gt; 4.9%，PE &lt; 21，单季扣非净利润同比 &gt; 10%，成交量 &gt; 300 万，20 日涨跌幅严格介于 -17% 和 +20%。</li>
+            <li><strong>项目计算假设。</strong>使用 20 根有效日线的均量，以最新可用财年已实施分红计算股息率，要求 PE TTM 为正且上年同期扣非基数为正，按除权除息调整 20 日涨跌幅，并排除北交所；成交模型额外延后涨停买入和跌停卖出。</li>
+            <li><strong>项目代理评分。</strong>在通过筛选的股票中，按 <code>35% 股息率 + 30% PE TTM + 25% 总市值 + 10% 低股价</code> 加权分位名次，再换算综合百分位。原站列出股息率、PE、总市值等因素，具体权重未公开。</li>
             <li><strong>候选诊断说明：</strong>点击顶部「查看全部候选」可查看当期入选股及通过前置过滤但仅在单因子未达标的候选股，并附精确数值对比；勾选「展开全部 100 只成分股」可核查完整成分池。</li>
           </ul>
         </div>
@@ -276,8 +279,9 @@
           <h2>详细介绍与免责声明</h2>
         </div>
         <div class="module-body detail-text">
-          <p>本页面 1:1 复刻高股息轮动策略的核心选股、四因子排名与调仓逻辑。数据完全由 GitHub Actions 自动驱动：A 股开市日北京时间 <strong>09:30–11:30、13:00–15:00 每 10 分钟</strong>增量刷新盘中有效报价（近 20 日均量第 20 根使用当日累计成交量，不做全天外推），并在收盘后 <strong>15:15 与 18:45</strong> 自动定格当日完整收盘日线与最新财报/分红披露；若任一上游接口异常，保留上次已校验快照。</p>
-          <p>历史回测严格与盘中信号隔离：十年复算使用按披露日启用的历史成分代理，按每 5 个交易日收盘前一日信号选股、调仓日收盘模拟成交，计入个人股息红利差别化个税、双边佣金、滑点、过户费与印花税，绝不将盘中快照混入历史日线。</p>
+          <p>每满 5 个交易日轮动一次，最多持有 10 只，每只目标 10%，不足 10 只的资金留现金。名单内继续持有，名单外卖出。涨停开板后再卖，跌停不买。持仓的 20 日涨幅超 20% 止盈，20 日跌幅超 17% 止损。</p>
+          <p>A 股开市日北京时间 <strong>09:30–11:30、13:00–15:00 每 10 分钟</strong>刷新报价。盘中均量包含当日累计成交量。收盘后 15:15 定格收盘报价，18:45 更新完整日线和届时可用的披露数据。数据更新失败时保留上次有效快照。</p>
+          <p>本地回测使用历史成分代理，以调仓前一交易日的收盘信号选股，调仓日收盘模拟成交，并计股息税、交易费和滑点。与原站果仁结果的差异可能涉及未公开排名公式、数据和回测口径。</p>
           <p class="disclaimer"><strong>免责声明：</strong>本页面数据与回测结果仅用于量化策略研究与个人参考，不构成任何投资建议或收益承诺。股市有风险，历史回测不代表未来表现，实盘交易请结合自身风险承受能力独立决策。</p>
         </div>
       </section>
